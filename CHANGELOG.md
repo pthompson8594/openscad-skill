@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.6.1 - unreleased
+## 2.6.1 - 2026-11-30
 
 - **Point-cloud scans are caught.** A PLY with points but no faces, such as
   Revopoint's fused `fuse.ply`, used to crash `scan2cad.py`. It now stops with a
