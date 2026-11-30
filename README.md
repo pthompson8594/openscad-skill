@@ -10,7 +10,10 @@ motors that go with them, and holes sized to the standards, so what it models ca
 actually be put together.
 
 It runs in a normal Claude chat with code execution, including from a phone,
-and in Claude Code.
+and in Claude Code. It can also turn a 3D scan into a solid model you can edit,
+or design a part that bolts to a scanned one.
+
+![A 3D scan of a wheel hub beside the parametric solid rebuilt from it](docs/images/scan-to-solid.png)
 
 ## What it does
 
@@ -91,6 +94,8 @@ and in Claude Code.
   starter spec for a plate on the face, a hole table, a simplified watertight
   copy of the scanned part to check the fit against, and measures how far the
   scan is from the finished model.
+
+  ![The hub scan coloured by its distance from the rebuilt model: almost all within 0.2 mm](docs/images/scan-deviation.png)
 - **Flat cut files:** for laser, plasma or waterjet work it flattens every
   sheet in the assembly to a DXF outline and writes a cut list with quantity,
   size, thickness and cut length.
