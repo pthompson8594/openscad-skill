@@ -1,6 +1,6 @@
 ---
 name: openscad
-description: Create 3D models with OpenSCAD. Use when the user wants to design a 3D-printable part, a parametric model, an enclosure/bracket/gadget, or asks to write or render .scad code, export STL, or see a preview of a 3D shape. Also for multi-part assemblies, moving mechanisms, print-ready files (3MF, multi-material) and laser-cut or sheet-metal flat parts (DXF cut files). Also for turning a 3D scan or mesh (STL/OBJ/PLY) into a parametric solid that matches it, with a true STEP for SolidWorks/Fusion.
+description: Create 3D models with OpenSCAD. Use when the user wants to design a 3D-printable part, a parametric model, an enclosure/bracket/gadget, or asks to write or render .scad code, export STL, or see a preview of a 3D shape. Also for multi-part assemblies, moving mechanisms, print-ready files (3MF, multi-material) and laser-cut or sheet-metal flat parts (DXF cut files). Also for turning a 3D scan or mesh (STL/OBJ/PLY/zip) into a parametric solid that matches it, or designing a part that mates with a scanned one (adapter plate, bracket), with a true STEP for SolidWorks/Fusion.
 ---
 
 # OpenSCAD
@@ -67,12 +67,14 @@ threaded_rod(d=10, l=20, pitch=1.5);
 
 ```scad
 drawing = [
-  ["sheet", "plate", "mat=EN AW-6061-T6", "finish=Anodise black", "qty=2", "section=y=0", "ra=3.2"],  // also views=, sheet=A3, tol=, notes=a;b, iso=no
+  ["sheet", "plate", "mat=EN AW-6061-T6", "finish=Anodise black", "qty=2", "section=y=0", "ra=3.2"],  // also views=, sheet=A3, tol=, notes=a;b, iso=no, origin=x,y,z
   ["hole", "plate", 22, "H7"],              // every Ø22 hole (or shaft) in that part: fit class, limits added
   ["hole", "plate", 2.5, "M3-6H ↧6"],       // text for a tapped Ø2.5 hole; the measured drill is kept in brackets
   ["dim", "plate", "front", [0,0,0], [0,0,8], "v", "±0.05"]   // a dimension you need, measured between two model points
 ];
 ```
+
+`origin=x,y,z` (model coordinates, e.g. `origin=0,0,0` on a shaft axis) measures the coordinate dimensions from that datum instead of each view's lower-left corner. A counterbore or pocket on the far face of a through hole is called out with `FAR SIDE`; a `hole` row for the counterbore diameter (`["hole", "plate", 15, "H7"]`) adds its fit and limits.
 
 Limits: holes on sloped faces get no callout; curved and freeform shapes get overall sizes plus your `dim` rows; sizes come from the mesh (rounded, e.g. 3.41 → 3.4), so give round features enough facets. A CNC shop also wants a STEP file: only sheet parts export as true solids (`--step`); other OpenSCAD parts are faceted meshes.
 
@@ -203,33 +205,31 @@ save_stl(part, "part.stl")
 
 ## Scans and meshes → solid (`scan2cad.py`)
 
-A scan or mesh the user wants as a model they can edit: measure it, rebuild it parametrically, deliver `.scad` + true STEP (real cylinders and planes, opens in SolidWorks/Fusion), and prove the match. Built for turned and flanged parts (hubs, adapters, spacers, bushings, pulleys): a revolved profile + non-round flanges + hole patterns. Run with `python3 -I $S/scan2cad.py CMD`; outputs go next to the input. First run pip-installs trimesh & co.; the first `build` installs CadQuery (~1 min).
+A scan or mesh the user wants as a model they can edit, or a part to design against it (an adapter plate, a bracket): measure it, rebuild it parametrically, deliver `.scad` + true STEP (real cylinders and planes, opens in SolidWorks/Fusion), and prove the match. Two kinds of part: **turned** (hubs, adapters, spacers, pulleys: a revolved profile + non-round flanges + hole patterns) and **mating faces** (bellhousings, flanges, manifolds, pump faces: a flat face with an outline, mixed holes and a bore). Run with `python3 -I $S/scan2cad.py CMD`; every MESH may be STL/OBJ/PLY or a `.zip` holding one; outputs go next to the input. First run pip-installs trimesh & co.; the first `build` installs CadQuery (~1 min).
 
-1. **Inputs.** A "model" STEP may hold no geometry (a SolidWorks export of a mesh part is often only a PRODUCT header): `grep -c -E "ADVANCED_BREP|MANIFOLD_SOLID|CLOSED_SHELL"`; if 0, say so and use the mesh. Copy the mesh into its own folder first.
-2. `inspect part.stl` → bodies, watertight, smallest reliable feature, 6-view PNG (view once to recognise the part). **Open mesh = partial scan.** Name the surfaces never seen (undersides, bore interiors, gaps between parts) and ask in ONE question: fill them from the user's caliper numbers / estimate and flag / leave flat; STEP + .scad or .scad only; model bought parts in the scan (studs, bolts, bearings) or holes only.
-3. `align part.stl` → `part_aligned.stl`: axis on Z, wider end at z=0 (`--flip` for the other end). Residual < 1 = good; not a turned part → `--pca`.
-4. `circles part_aligned.stl --z A,B,C` — heights through each hole pattern plus one plain bore/OD (it becomes the pattern centre). Per pattern: PCD, gaps, spacing to next, `EVEN` / `EVEN_MISSING` (a hole not cut at that z — look at another z) / `UNEVEN`, and the mirror line. **Never assume a pattern is square or even** — mounting flanges are often trapezoids; `UNEVEN` → every measured centre goes in the spec. Holes flare at the top in scans: take diameters from the deepest slice and flag likely threads (Ø9.2 ≈ M10 tapped).
-5. `rotate part_aligned.stl --centre=X,Y --deg D --out part_final.stl` — centre on the bore, mirror line on X (use `=` before negative values).
-6. `profile part_final.stl [--wedges ...]` → r-z PNG from thin wedges that miss holes and ears, flat faces, radii per z band (several radii = a step or groove). Read the PNG once; take numbers from the tables.
-7. `outline part_final.stl --z ZA,ZB --to Z0,Z1` — non-round flange traced at two heights, side draft extrapolated to its real faces. Empty slice = scan open there; move.
-8. Write `spec.json`, then `build spec.json` → `NAME.scad` (rendered through render.sh: must be watertight) + `NAME.step` (must say one valid solid) + `NAME_step.stl`. Then `render.sh NAME.scad --html`.
-9. `deviation part_final.stl NAME.stl --bands z0,z1,.. [--exclude-z a:b]` (exclude what was deliberately left out, e.g. stud heads); also against `NAME_step.stl`. Good scan: median ≲ 0.15 mm. Each worst spot is a missed feature (add it) or noise (check its r, z in the profile).
-10. **Scale check:** compare a standard feature (5×100 stud PCD reading 99.75 → scan ~0.25 % small). Report it, never rescale silently; tell the user to caliper critical spacings before machining.
+1. **Inputs.** A "model" STEP may hold no geometry (a SolidWorks export of a mesh part is often only a PRODUCT header): `grep -c -E "ADVANCED_BREP|MANIFOLD_SOLID|CLOSED_SHELL"`; if 0, say so and use the mesh. Copy uploads into their own folder first. Note any licence file in a zip (e.g. CC-BY scans need credit if shared).
+2. `inspect part.zip|obj|stl` → bodies, smallest reliable feature, 6-view PNG (view once to recognise the part); non-STL → `part_full.stl` (measure on it); over 1.5M faces → also a light `part_work.stl`. **Open mesh = partial scan.** Name the surfaces never seen and ask in ONE question: fill them from the user's caliper numbers / estimate and flag / leave flat; STEP + .scad or .scad only; bought parts in the scan (studs, bolts, bearings) modelled or holes only. Designing a mating part: also ask what the other side bolts to and how bolts attach (tapped / clearance + nuts).
+3. **Align.** Turned: `align part.stl` → `part_aligned.stl`, axis on Z, wider end at z=0 (`--flip`), residual < 1 = good. Mating face: `align part_full.stl --face` → `part_full_face.stl`: the main outer flat face at z=0 with +z away from the part (where the mating part sits), +y = up as scanned, origin on the bore/shaft stack nearest the face centroid; it prints the flatness and the other bore stacks — `--centre=X,Y` picks another.
+4. **Holes.** Mating face: `holes part_full_face.stl [--depth 40] [--plate-spec 12.7]` tracks every hole down from the face: centre at the face (top 8 mm — cast holes often lean 0.4–0.8°, reported), steps (`Ø15 ↧9.5 then Ø11` = dowel pocket / counterbore), top chamfer, visible depth (scanners see about one diameter into small holes: a short reading is not a blind hole). Groups by size and kind; dimples and too-deep-to-see holes are kept apart. `--plate-spec T` writes a starter build spec for a T mm plate on the face. Turned: `circles part_aligned.stl --z A,B,C` (heights through each pattern plus one plain bore/OD = pattern centre): PCD, gaps, spacing, `EVEN` / `EVEN_MISSING` / `UNEVEN`, mirror line. **Never assume a pattern is square or even**; `UNEVEN` → every measured centre in the spec. Smooth holes of ~11–12 in a cast face are clearance holes; Ø9.2 ≈ M10 tapped — flag sizes, never assert thread sizes from a scan.
+5. Turned only: `rotate part_aligned.stl --centre=X,Y --deg D --out part_final.stl` — centre on the bore, mirror line on X (use `=` before negative values); `profile part_final.stl [--wedges ...]` → r-z PNG, flat faces, radii per z band (several radii = a step or groove).
+6. `outline MESH --z ZA,ZB --to Z0,Z1 [--inner]` — outline about the origin from every loop at two heights, side draft extrapolated. Slots and notches (C-shaped sections) are bridged and listed as `BRIDGED` angle ranges — say so to the user; `--inner` also gives the face ring's inner edge (largest clear opening, e.g. room for a flywheel). Mating face: `--z -1,-6 --to 0,0 --inner`.
+7. `shell part_full_face.stl --pitch 5 --clip-z 0` → watertight simplified copy to import as a `hw_` reference part (fit, clash, viewer).
+8. Write or edit `spec.json` (the `--plate-spec` one, or by hand), then `build spec.json` → `NAME.scad` (with `parts` and `drawing` tables, so `asm.py NAME.scad --drawings` works directly), `NAME_holes.csv` (every hole from the origin), `NAME.stl` via render.sh (must be watertight) and `NAME.step` (must say one valid solid). For a mating part check the fit in an assembly: the built part plus a `hw_` part that `import()`s the shell (`--clash`, `--html`).
+9. `deviation part_final.stl NAME.stl --bands z0,z1,.. [--exclude-z a:b]` (exclude what was deliberately left out, e.g. stud heads); also against `NAME_step.stl`. Good scan: median ≲ 0.15 mm. Each worst spot is a missed feature (add it) or noise. For a mating part, also check its outline covers the face and the hole centres equal the measured ones.
+10. **Scale check:** compare a standard feature (5×100 stud PCD reading 99.75 → scan ~0.25 % small). Report it, never rescale silently; tell the user to caliper critical spacings, or test-fit a printed template, before machining.
 
-Spec — profile is a closed [r,z] polygon (r ≥ 0) from the axis round the outside and back, revolved about Z; items `[r,z]`, `{"arc":[mid,end]}` (3-point arc from the previous point), `{"spline":[pts]}`; these become real arcs and B-spline faces in the STEP. Lofts come from `outline`. Holes: `"at"` (explicit centres) or `"pcd","n","phase"`; optional `"csk":[dia,depth]`; overshoot faces by 1 mm. Two real parts with a gap (hub vs housing) wanted as one solid: bridge the gap and say so.
+Spec — `profile`: closed [r,z] polygon (r ≥ 0), revolved about Z; items `[r,z]`, `{"arc":[mid,end]}`, `{"spline":[pts]}` (real arcs / B-spline faces in the STEP). `lofts`: outline JSONs from `outline`. `plates`: `{"z0","z1","outline": outline JSON | {"r":[..],"step","start"} | {"polygon":[[x,y],..]}, "offset"}` (offset grows a radial outline). `holes`: `"at"` or `"pcd","n","phase"`; `"d"` (tap drill when `"tap":"M10x1.5"`), `"fit":"H7"` (modelled mid-band), `"csk":[dia,depth]`, `"pocket":{"d","depth","side":"z0"|"z1","fit"}` (from the hole end minus its 1 mm overshoot); holes overshoot faces by 1 mm. `sheet`: drawing fields (`mat`, `finish`, `qty`, `origin`, `notes` list). Two real parts with a gap wanted as one solid: bridge the gap and say so.
 
 ```json
-{"name":"hub","fn":128,
- "profile":[[0,0],[67.35,0],[67.35,4.3],[60.46,8.94],[35.35,8.94],{"arc":[[34.7,9.34],[34.55,10.14]]},[37.55,41],
-            [37.9,45.5],[37,47.8],[37,66.3],[36,67.5],[29.5,67.5],[28.5,62.5],[25.3,62.5],
-            {"spline":[[24.1,70],[21.4,74],[19.95,77.4]]},[19.95,83],{"arc":[[19.45,84.2],[17.75,84.93]]},[0,84.93]],
- "lofts":[{"label":"mounting flange","file":"part_final_outline.json"}],
- "holes":[{"label":"mounting, measured, uneven","d":9.2,"z0":43.8,"z1":53.7,"csk":[11.4,1.5],
-           "at":[[-26.77,-37.9],[32.91,-32.84],[32.75,33.11],[-26.59,38.17]]},
-          {"label":"studs - dia ESTIMATED","d":12.5,"z0":-1,"z1":9.94,"pcd":99.75,"n":5,"phase":3.46}]}
+{"name":"adapter","sheet":{"mat":"EN AW-6061-T6","origin":"0,0,0","notes":["View from engine side"]},
+ "plates":[{"z0":0,"z1":12.7,"outline":"bell_face_outline.json"}],
+ "holes":[{"label":"bell bolts","d":8.5,"tap":"M10x1.5","z0":-1,"z1":13.7,"at":[[-161.89,-34.77],[105.19,-145.05]]},
+          {"label":"hollow dowels","d":8.5,"tap":"M10x1.5","z0":-1,"z1":13.7,"at":[[25.2,-172.16]],
+           "pocket":{"d":15,"fit":"H7","depth":6,"side":"z0"}},
+          {"label":"centre bore - placeholder","d":160,"z0":-1,"z1":13.7,"at":[[0,0]]}]}
 ```
 
-Report: which file is the STEP and which the editable source; deviation per band; the critical pattern spacings; every **estimated** value by parameter name; the scale check; any gap closed. `python3 -I $S/scan2cad.py --selftest` (synthetic tilted scan with an uneven pattern) must end `selftest: PASS`.
+Report: which file is the STEP and which the editable source; deviation per band or hole/outline agreement; the critical spacings; every **estimated** value by parameter name; anything bridged; the scale check; any gap closed. `python3 -I $S/scan2cad.py --selftest` (tilted synthetic hub and bellhousing face) must end `selftest: PASS`.
 
 ## Deliverables
 
