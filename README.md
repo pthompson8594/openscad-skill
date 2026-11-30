@@ -39,10 +39,11 @@ and in Claude Code.
   ask for the length itself, so changing a plate's thickness changes the screw.
 - **Manufacturing drawings:** ISO drawings (first-angle projection, PDF and DXF)
   for every made part: views with hidden lines, a section, an isometric view,
-  dimensions, hole callouts with counterbores, depths and threads, ISO 286 fits
-  with their limits, a flat pattern with bend notes for sheet metal, and a title
-  block with material, finish, quantity, revision and ISO 2768 general
-  tolerances.
+  dimensions, hole callouts with counterbores (also on the far face, such as
+  dowel pockets), depths and threads, ISO 286 fits with their limits, a flat
+  pattern with bend notes for sheet metal, and a title block with material,
+  finish, quantity, revision and ISO 2768 general tolerances. Coordinates run
+  from the view's corner or from a datum you choose, such as a shaft axis.
 - **ISO fits:** pick a fit by name (H7/g6 sliding, H7/p6 press and so on) and the
   skill gives its limits and clearance from the ISO 286 tables, models the part
   to the middle of the band and puts the fit on the drawing.
@@ -159,6 +160,9 @@ Be aware of this before using it. On first use the skill may install:
   sections and wall thickness.
 - `cadquery` from PyPI, only when STEP export is requested. It is a large
   download, about 165 MB installed.
+- For scans only (`scripts/scan2cad.py`): `trimesh`, `matplotlib`,
+  `fast_simplification`, `rtree`, `networkx`, `scikit-image` and `shapely` from
+  PyPI, on its first run.
 - BOSL2 v2.0.768 from GitHub (`bash scripts/get_bosl2.sh`, about 6 MB) into
   OpenSCAD's user library folder, only for models that use it or the hardware
   layer.
@@ -170,6 +174,8 @@ makes no other network requests.
 
 Ask for the thing you want, for example "design a wall bracket for a 25 mm
 pipe" or "make a laser-cut box, 100 by 60 by 40 mm inside, from 3 mm sheet".
+With a scan attached: "turn this into a solid model I can edit in SolidWorks" or
+"make an adapter plate that bolts to this bellhousing".
 
 For an assembly, the model starts with a table like this:
 
@@ -244,8 +250,18 @@ Run it with `--clash --check --bom`.
 - Round holes come out as true circles in the cut files and true cylinders in
   the STEP files. Other curves, such as rounded corners and slots, stay as
   short straight segments, as fine as the model's `$fn`.
-- STEP and cut files cover flat and bent sheet only. Printed parts export as
-  STL.
+- STEP and cut files cover flat and bent sheet, and parts rebuilt from a scan
+  (turned parts and plates). Other printed parts export as STL.
+- Scan to solid handles turned parts and flat mating faces. Freeform or boxy
+  scanned parts still need modelling by hand from the measurements.
+- A scan only shows what the scanner saw. Undersides, the far side and the
+  inside of small holes (beyond about one diameter deep) are missing, and the
+  skill asks rather than guessing them. Thread sizes cannot be read from a scan.
+- Outlines are traced as a radius at each angle from the centre, so an edge that
+  folds back on itself (a deep hook in the outline) is simplified.
+- A scan can be slightly off scale. The skill compares standard features, such
+  as a stud circle, and reports any difference, but caliper the critical
+  spacings or test-fit a printed template before machining.
 - Bends must be straight, with no holes or cut-outs inside the bend zone. The
   bend allowance uses a K-factor (0.4 by default), which your shop may set
   differently.
@@ -271,7 +287,8 @@ Run it with `--clash --check --bom`.
 - The cut and STEP files have not been run on a real machine yet. Open them in your own
   software and cut a test piece first.
 - Tested on Linux with OpenSCAD 2021.01 and the 2025.01 WebAssembly build.
-  The self-test passes on both.
+  The self-test passes on both. Scan to solid was tested on a wheel hub scan
+  (1.9 million triangles) and a transmission scan (9.1 million).
 
 ## Security and privacy
 
@@ -285,8 +302,12 @@ Run it with `--clash --check --bom`.
   removes it if they differ. `get_bosl2.sh` fetches BOSL2 at a fixed release and
   checks its commit.
 - **Python packages** (numpy, manifold3d, scipy, pillow, and cadquery for STEP) come
-  from PyPI within tested version ranges. They are not hash-pinned. In a locked-down
+  from PyPI within tested version ranges. They are not hash-pinned. The scan tool's
+  packages (listed above) install at their latest versions. In a locked-down
   environment, install them yourself first and the scripts will use them.
+- **Zipped scans** are opened, not unpacked wholesale: only the largest mesh file
+  is extracted, by its base name, into a folder beside the zip, so paths inside
+  the archive cannot write anywhere else.
 - **Runs safely in a model's folder.** The scripts never import Python from the
   model's folder, refuse to write or delete outside it, remove symlinks planted where outputs go
   (never following them), skip symbolic and hard links when bundling,
