@@ -134,6 +134,50 @@ npx skills add pthompson8594/openscad-skill --skill openscad
 `STL engine = wasm (Manifold)` (or `native ... (Manifold)`), and the self-test
 should end with `selftest: PASS`.
 
+## Questions people ask
+
+**Can Claude design 3D-printable parts?**
+Yes. With this skill it writes a parametric OpenSCAD model, renders it to STL and
+checks the size, volume and watertightness before handing it over. For
+multi-part designs it also checks every pair of parts for collisions and
+prepares print files with each part turned the right way up.
+
+**How do I turn an STL, OBJ or 3D scan into a STEP file I can edit in SolidWorks
+or Fusion?**
+Attach the scan (a zip is fine) and ask for an editable solid model. The skill
+measures the scan, rebuilds it as clean geometry and writes a true STEP solid
+with real cylinders and flat faces, plus the OpenSCAD source. It then reports
+how closely the result matches the scan. It works best on turned parts (hubs,
+spacers, pulleys) and parts with a flat mating face (flanges, bellhousings).
+Freeform shapes still need hand modelling, and surfaces the scanner never saw
+have to be measured or assumed. The skill asks which.
+
+**Can it design an adapter plate from a scan, such as an engine-to-transmission
+plate?**
+Yes, for the side it has a scan of. It finds the mating face and the shaft
+centre, measures every bolt hole and dowel, and builds a plate with tapped holes
+and dowel pockets at the measured positions. You get a STEP file, a hole table
+and an ISO shop drawing with coordinates from the shaft axis. It never assumes a
+bolt pattern is square or even. Positions come from the scan, so test-fit a
+printed template before cutting metal.
+
+**Will the parts actually go together with real screws and bearings?**
+That is the point of the hardware layer. Screws come in lengths you can buy,
+holes are sized to ISO 273, nuts, washers, bearings, gears and stepper motors
+come from standard tables, and fits use ISO 286 limits. Parts with no standard,
+such as magnets or circuit boards, need a part number or datasheet, and the
+skill asks for one.
+
+**Can it make files for a machine shop or laser cutter?**
+Yes: ISO drawings (PDF and DXF) with hole callouts, threads, fits and a title
+block; flat DXF cut files and a cut list for sheet parts; STEP files for sheet
+metal and for parts rebuilt from scans. The cut and STEP files have not yet been
+run on a real machine, so check them in your own software first.
+
+**Does it work in the Claude app, or only in Claude Code?**
+Both, including the phone app, as long as code execution is turned on. See
+[Install](#install).
+
 ## Help test it
 
 The skill works well in Claude's own sandbox, which is Linux with Node 22,
