@@ -1,6 +1,6 @@
 ---
 name: openscad
-description: Create 3D models with OpenSCAD. Use when the user wants to design a 3D-printable part, a parametric model, an enclosure/bracket/gadget, or asks to write or render .scad code, export STL, or see a preview of a 3D shape. Also for multi-part assemblies, moving mechanisms, print-ready files (3MF, multi-material) and laser-cut or sheet-metal flat parts (DXF cut files).
+description: Create 3D models with OpenSCAD. Use when the user wants to design a 3D-printable part, a parametric model, an enclosure/bracket/gadget, or asks to write or render .scad code, export STL, or see a preview of a 3D shape. Also for multi-part assemblies, moving mechanisms, print-ready files (3MF, multi-material) and laser-cut or sheet-metal flat parts (DXF cut files). Also for turning a 3D scan or mesh (STL/OBJ/PLY) into a parametric solid that matches it, with a true STEP for SolidWorks/Fusion.
 ---
 
 # OpenSCAD
@@ -201,6 +201,36 @@ save_stl(part, "part.stl")
 
 `cube(size, center=)` · `cylinder(h, r=/d=/r1=/r2=, segments=, center=)` · `sphere(r=/d=, segments=)` · chain `.translate() .rotate(deg,[ax]) .scale()` · `difference(body, *holes)`. No PNGs here — describe geometry in words. Still deliver the `.scad` source.
 
+## Scans and meshes → solid (`scan2cad.py`)
+
+A scan or mesh the user wants as a model they can edit: measure it, rebuild it parametrically, deliver `.scad` + true STEP (real cylinders and planes, opens in SolidWorks/Fusion), and prove the match. Built for turned and flanged parts (hubs, adapters, spacers, bushings, pulleys): a revolved profile + non-round flanges + hole patterns. Run with `python3 -I $S/scan2cad.py CMD`; outputs go next to the input. First run pip-installs trimesh & co.; the first `build` installs CadQuery (~1 min).
+
+1. **Inputs.** A "model" STEP may hold no geometry (a SolidWorks export of a mesh part is often only a PRODUCT header): `grep -c -E "ADVANCED_BREP|MANIFOLD_SOLID|CLOSED_SHELL"`; if 0, say so and use the mesh. Copy the mesh into its own folder first.
+2. `inspect part.stl` → bodies, watertight, smallest reliable feature, 6-view PNG (view once to recognise the part). **Open mesh = partial scan.** Name the surfaces never seen (undersides, bore interiors, gaps between parts) and ask in ONE question: fill them from the user's caliper numbers / estimate and flag / leave flat; STEP + .scad or .scad only; model bought parts in the scan (studs, bolts, bearings) or holes only.
+3. `align part.stl` → `part_aligned.stl`: axis on Z, wider end at z=0 (`--flip` for the other end). Residual < 1 = good; not a turned part → `--pca`.
+4. `circles part_aligned.stl --z A,B,C` — heights through each hole pattern plus one plain bore/OD (it becomes the pattern centre). Per pattern: PCD, gaps, spacing to next, `EVEN` / `EVEN_MISSING` (a hole not cut at that z — look at another z) / `UNEVEN`, and the mirror line. **Never assume a pattern is square or even** — mounting flanges are often trapezoids; `UNEVEN` → every measured centre goes in the spec. Holes flare at the top in scans: take diameters from the deepest slice and flag likely threads (Ø9.2 ≈ M10 tapped).
+5. `rotate part_aligned.stl --centre=X,Y --deg D --out part_final.stl` — centre on the bore, mirror line on X (use `=` before negative values).
+6. `profile part_final.stl [--wedges ...]` → r-z PNG from thin wedges that miss holes and ears, flat faces, radii per z band (several radii = a step or groove). Read the PNG once; take numbers from the tables.
+7. `outline part_final.stl --z ZA,ZB --to Z0,Z1` — non-round flange traced at two heights, side draft extrapolated to its real faces. Empty slice = scan open there; move.
+8. Write `spec.json`, then `build spec.json` → `NAME.scad` (rendered through render.sh: must be watertight) + `NAME.step` (must say one valid solid) + `NAME_step.stl`. Then `render.sh NAME.scad --html`.
+9. `deviation part_final.stl NAME.stl --bands z0,z1,.. [--exclude-z a:b]` (exclude what was deliberately left out, e.g. stud heads); also against `NAME_step.stl`. Good scan: median ≲ 0.15 mm. Each worst spot is a missed feature (add it) or noise (check its r, z in the profile).
+10. **Scale check:** compare a standard feature (5×100 stud PCD reading 99.75 → scan ~0.25 % small). Report it, never rescale silently; tell the user to caliper critical spacings before machining.
+
+Spec — profile is a closed [r,z] polygon (r ≥ 0) from the axis round the outside and back, revolved about Z; items `[r,z]`, `{"arc":[mid,end]}` (3-point arc from the previous point), `{"spline":[pts]}`; these become real arcs and B-spline faces in the STEP. Lofts come from `outline`. Holes: `"at"` (explicit centres) or `"pcd","n","phase"`; optional `"csk":[dia,depth]`; overshoot faces by 1 mm. Two real parts with a gap (hub vs housing) wanted as one solid: bridge the gap and say so.
+
+```json
+{"name":"hub","fn":128,
+ "profile":[[0,0],[67.35,0],[67.35,4.3],[60.46,8.94],[35.35,8.94],{"arc":[[34.7,9.34],[34.55,10.14]]},[37.55,41],
+            [37.9,45.5],[37,47.8],[37,66.3],[36,67.5],[29.5,67.5],[28.5,62.5],[25.3,62.5],
+            {"spline":[[24.1,70],[21.4,74],[19.95,77.4]]},[19.95,83],{"arc":[[19.45,84.2],[17.75,84.93]]},[0,84.93]],
+ "lofts":[{"label":"mounting flange","file":"part_final_outline.json"}],
+ "holes":[{"label":"mounting, measured, uneven","d":9.2,"z0":43.8,"z1":53.7,"csk":[11.4,1.5],
+           "at":[[-26.77,-37.9],[32.91,-32.84],[32.75,33.11],[-26.59,38.17]]},
+          {"label":"studs - dia ESTIMATED","d":12.5,"z0":-1,"z1":9.94,"pcd":99.75,"n":5,"phase":3.46}]}
+```
+
+Report: which file is the STEP and which the editable source; deviation per band; the critical pattern spacings; every **estimated** value by parameter name; the scale check; any gap closed. `python3 -I $S/scan2cad.py --selftest` (synthetic tilted scan with an uneven pattern) must end `selftest: PASS`.
+
 ## Deliverables
 
-`.scad`, interactive `.html` viewer, which params to tweak, what to reprint (`--against`); printing: the `--print` folder (or `--bundle`); flat-pack: also the `--cut` files; for a shop: `--drawings` (PDF + DXF). Add a `--mark3d` viewer only when something needed the user's confirmation.
+`.scad`, interactive `.html` viewer, which params to tweak, what to reprint (`--against`); printing: the `--print` folder (or `--bundle`); flat-pack: also the `--cut` files; for a shop: `--drawings` (PDF + DXF). From a scan: `.scad` + STEP + deviation numbers + the list of estimated values. Add a `--mark3d` viewer only when something needed the user's confirmation.
