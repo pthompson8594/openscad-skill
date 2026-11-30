@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.6.0 - unreleased
+## 2.6.0 - 2026-11-30
 
 From designing a transmission adapter plate from a 9-million-triangle scan:
 
