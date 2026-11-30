@@ -1,5 +1,29 @@
 # Changelog
 
+## 2.5.0 - unreleased
+
+- **Scan to solid.** `scan2cad.py` turns a 3D scan or mesh into a parametric
+  model that matches it: `.scad` source plus a true STEP (real cylinders, cones,
+  planes and B-spline faces) for SolidWorks, Fusion or FreeCAD. It finds the
+  turning axis from the surface normals and stands the part on its wider end. It
+  measures the profile and traces non-round flanges, keeping their draft. For
+  every hole pattern it gives the bolt circle, angles and spacings and says
+  whether the pattern is even, even with a hole not caught by the scan, or
+  uneven, with its mirror line. One spec file builds both the `.scad` and the
+  STEP, so they always agree, and a deviation report shows how far the scan is
+  from the model at each height and where the largest differences are. Its
+  self-test tilts a known part like a scan and must recover it: axis within
+  0.1°, uneven spacings within 0.15 mm, rebuilt model within 0.08 mm.
+
+From reverse-engineering a wheel hub bearing from a 3D scan:
+
+- The mounting flange's four bolt holes were a trapezoid (76 / 66 / 60 / 60 mm),
+  not a square; the pattern check now says so instead of letting it be assumed.
+- A STEP exported from a mesh part can hold no geometry at all; the skill checks
+  for solids before using one.
+- A standard feature (a 5×100 stud circle reading 99.75 mm) shows the scan's
+  scale error, which is reported rather than silently corrected.
+
 ## 2.4.0 - 2026-10-22
 
 - **Manufacturing drawings.** `--drawings` makes an ISO drawing of each made part
