@@ -41,8 +41,8 @@ jobs:
           exit $rc
       - name: Scan-to-solid self-test
         run: |
-          python3 -m pip install -q cadquery trimesh scipy matplotlib fast_simplification rtree 2>&1 | tail -2
-          python3 openscad/scripts/scan2cad.py --selftest > scan2cad.txt 2>&1; rc=$?
+          python3 -m pip install -q cadquery trimesh scipy matplotlib fast_simplification rtree 2>&1 | tail -5 || true
+          rc=0; python3 openscad/scripts/scan2cad.py --selftest > scan2cad.txt 2>&1 || rc=$?
           cat scan2cad.txt
           { echo '### scan2cad self-test'; echo '```'; tail -12 scan2cad.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           [ $rc -eq 0 ] || { grep -E "FAIL|Error|Traceback" scan2cad.txt | head -10 | sed 's/^/::error::/'; }
