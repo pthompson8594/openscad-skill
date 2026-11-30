@@ -1,5 +1,38 @@
 # Changelog
 
+## 2.6.0 - unreleased
+
+From designing a transmission adapter plate from a 9-million-triangle scan:
+
+- **Mating faces.** `scan2cad.py align --face` finds the main outer flat face of a
+  scanned part (bellhousing, flange, manifold), puts it at z=0 and centres
+  everything on the shaft or bore through it. It reports how flat the face is
+  and the other bores it could centre on.
+- **Every hole, measured down from the face.** `scan2cad.py holes` gives each
+  hole's centre where it meets the face, its steps (a dowel pocket reads
+  `Ø15 ↧9.5 then Ø11`), its top chamfer and how deep the scanner could see,
+  grouped by size, with dimples kept apart. It also says when a hole's axis
+  leans, as cast holes often do. `--plate-spec` writes a starter spec for a plate
+  on that face.
+- **Outlines with slots.** `outline` now works from every loop at a height, so a
+  face with notches or a slot is traced in one piece; anything it bridges is
+  listed by angle, and `--inner` gives the largest clear opening.
+- **Plates in the build spec.** A spec can hold plates (an outline extruded
+  between two heights) and holes that are tapped, fitted (H7 and so on, from the
+  same tables as `fits.scad`) or pocketed on either face. Each build writes a
+  hole table and `parts` and `drawing` tables, so a shop drawing is one command
+  away.
+- **Simplified reference body.** `scan2cad.py shell` makes a watertight,
+  lightweight copy of a scanned part to fit and clash-check against.
+- **Big and zipped scans.** Any command takes a zip holding the mesh. `inspect`
+  writes a full-detail STL and, for very large scans, a light working copy,
+  within a few GB of memory.
+- **Drawings: far-side pockets and datums.** A counterbore or pocket on the far
+  face of a through hole is now called out (`⌴Ø15 H7 ↧6 FAR SIDE`), with its fit
+  when the drawing table names one. A sheet's `origin=x,y,z` measures the
+  coordinate dimensions from a datum such as a shaft axis. Long callouts no
+  longer shrink the drawing scale.
+
 ## 2.5.0 - 2026-11-30
 
 - **Scan to solid.** `scan2cad.py` turns a 3D scan or mesh into a parametric

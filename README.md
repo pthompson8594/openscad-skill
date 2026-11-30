@@ -78,14 +78,18 @@ and in Claude Code.
   with changes marked.
 - **Hole alignment:** finds holes in touching sheets that overlap but are not
   concentric.
-- **Scan to solid:** turns a 3D scan or mesh of a turned or flanged part into a
-  parametric model: OpenSCAD source plus a true STEP that opens in SolidWorks or
-  Fusion with real cylinders and planes. It finds the turning axis, measures the
-  profile, traces non-round flanges with their draft, and measures every hole
-  pattern, saying whether it is even, even with a hole hidden, or uneven, so a
-  trapezoid bolt pattern is never squared up by mistake. It then measures how far
-  the scan is from the finished model, height by height, and points to anything
-  it missed.
+- **Scan to solid:** turns a 3D scan or mesh (STL, OBJ, PLY, or a zip holding
+  one) into a parametric model, or into a part designed to mate with it, such as
+  an adapter plate: OpenSCAD source plus a true STEP that opens in SolidWorks or
+  Fusion with real cylinders and planes. For turned parts it finds the turning
+  axis and measures the profile. For a flat mating face (a bellhousing, a flange)
+  it finds the face, centres everything on the shaft or bore through it, and
+  tracks every hole down from the face, grouping them by size and spotting dowel
+  pockets and counterbores. It traces outlines with their draft, bridges slots
+  and says where, and never squares up an uneven bolt pattern. It writes a
+  starter spec for a plate on the face, a hole table, a simplified watertight
+  copy of the scanned part to check the fit against, and measures how far the
+  scan is from the finished model.
 - **Flat cut files:** for laser, plasma or waterjet work it flattens every
   sheet in the assembly to a DXF outline and writes a cut list with quantity,
   size, thickness and cut length.

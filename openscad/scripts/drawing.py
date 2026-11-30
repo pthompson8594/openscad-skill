@@ -291,6 +291,10 @@ def classify(man, c, holes, d, u, v, sign):
         zn = sorted(z for z, _ in rs[radii[1]])
         if len(zr) >= 2 and abs(zr[-1] - zn[0]) < 0.05:
             item["cbore"] = (2 * R, round(zr[-1] - zr[0], 3))
+        elif len(zr) >= 2 and abs(zr[0] - zn[-1]) < 0.05:
+            # counterbore opening on the far face of a through hole (dowel pocket, nut seat seen from the other side)
+            item["cbore"] = (2 * R, round(zr[-1] - zr[0], 3))
+            item["cbore_far"] = True
         elif len(zr) == 1 and zn and zn[0] > zr[0] + 0.01:
             ang = 2 * math.degrees(math.atan2(R - radii[1], zn[0] - zr[0]))
             item["csink"] = (2 * R, round(ang))
@@ -319,12 +323,12 @@ def limits_text(size, cls, fits):
     return None
 
 
-def callout(h, n, rule, fits):
-    t = callout_core(h, n, rule, fits)
+def callout(h, n, rule, fits, rules=None):
+    t = callout_core(h, n, rule, fits, rules)
     return t + (" FAR SIDE" if h.get("far") and h.get("depth") is not None else "")
 
 
-def callout_core(h, n, rule, fits):
+def callout_core(h, n, rule, fits, rules=None):
     pre = "%d× " % n if n > 1 else ""
     dia = "Ø%s" % fmt(h["d"])
     if h["kind"] == "boss":
@@ -341,7 +345,13 @@ def callout_core(h, n, rule, fits):
     else:
         base = "%s %s" % (dia, depth)
     if h.get("cbore"):
-        base += "  ⌴Ø%s ↧%s" % (fmt(h["cbore"][0]), fmt(h["cbore"][1]))
+        cd = h["cbore"][0]
+        crule = next((t for dd, t in (rules or {}).items() if abs(dd - cd) < 0.03 and FIT_RE.match(t)), None)
+        cfit = ""
+        if crule:
+            lt = limits_text(cd, crule, fits)
+            cfit = " %s%s" % (crule, " " + lt if lt else "")
+        base += "  ⌴Ø%s%s ↧%s%s" % (fmt(cd), cfit, fmt(h["cbore"][1]), " FAR SIDE" if h.get("cbore_far") else "")
     if h.get("csink"):
         base += "  ⌵Ø%s×%d°" % (fmt(h["csink"][0]), h["csink"][1])
     return pre + base
@@ -472,12 +482,12 @@ def dim_linear(sh, p1, p2, off, value, horiz, extra=""):
         sh.text(off - 0.8, (a + b) / 2 - tw / 2, txt, rot=90)
 
 
-def ordinate(sh, origin, items, along_x, edge, base):
+def ordinate(sh, origin, items, along_x, edge, base, zero=0.0):
     """coordinate dimensioning (ISO 129-1): extension lines from the view edge to a baseline, model values beyond it.
     Crowded values get their labels spread apart with a short jog. items: [(paper offset, model value)]"""
     ox, oy = origin
     seen, pts = set(), []
-    for off, val in sorted([(0.0, 0.0)] + list(items)):
+    for off, val in sorted([(zero, 0.0)] + list(items)):
         k = round(val, 2)
         if k in seen:
             continue
@@ -509,9 +519,9 @@ def ordinate(sh, origin, items, along_x, edge, base):
             sh.line([(edge - 1, y), (base, y), (base - jog, ly), (base - jog - 1.5, ly)], "thin")
             sh.text(base - jog - 3 - tw, ly - TXT / 2 + 0.2, t)
     if along_x:
-        sh.circle((ox, edge - 3.5), 0.9, "thin")
+        sh.circle((ox + zero, edge - 3.5), 0.9, "thin")
     else:
-        sh.circle((edge - 3.5, oy), 0.9, "thin")
+        sh.circle((edge - 3.5, oy + zero), 0.9, "thin")
 
 
 def ordinate_room(vals, s):
@@ -665,7 +675,7 @@ def draw_sheet(p, plan, opts, rows, fits, meta):
         groups = []
         for h in hs:
             rr = lambda t: tuple(nice(x) for x in t) if t else None
-            sig = (h["kind"], nice(h["d"]), nice(h["depth"]) if h.get("depth") is not None else None, rr(h.get("cbore")), rr(h.get("csink")), h.get("far"))
+            sig = (h["kind"], nice(h["d"]), nice(h["depth"]) if h.get("depth") is not None else None, rr(h.get("cbore")), rr(h.get("csink")), h.get("far"), h.get("cbore_far"))
             for g in groups:
                 if g["sig"] == sig:
                     g["items"].append(h)
@@ -675,7 +685,7 @@ def draw_sheet(p, plan, opts, rows, fits, meta):
         for g in groups:
             h = g["items"][0]
             rule = next((t for dd, t in rules.items() if abs(dd - h["d"]) < 0.03), None)
-            g["text"] = callout(h, len(g["items"]), rule, fits)
+            g["text"] = callout(h, len(g["items"]), rule, fits, rules)
         hdim = [k for (ax, (vn, k)) in ext_axis.items() if vn == n and k == "u"] or (["u"] if n == "flat" else [])
         vdim = [k for (ax, (vn, k)) in ext_axis.items() if vn == n and k == "v"] or (["v"] if n == "flat" else [])
         hx = [h for h in hs if h["kind"] == "hole"]
@@ -703,15 +713,26 @@ def draw_sheet(p, plan, opts, rows, fits, meta):
         dh = [r for r in decl if r[2] == n and (len(r) < 6 or r[5] != "v")]
         dv = [r for r in decl if r[2] == n and len(r) >= 6 and r[5] == "v"]
         cw = max([text_width(g["text"], TXT) for g in groups] + [0])
+        datum = (0.0, 0.0)
+        if opts.get("origin") and n not in ("iso", "flat"):
+            # coordinates from a datum (e.g. a shaft axis) instead of the view's lower-left corner
+            o3 = np.array([float(t) for t in re.split(r"[,:]", str(opts["origin"])) if t.strip()] + [0.0, 0.0, 0.0])[:3]
+            du0, dv0 = float(o3 @ pv["u"] - pv["lo2"][0]), float(o3 @ pv["v"] - pv["lo2"][1])
+            span = pv["hi2"] - pv["lo2"]
+            datum = (round(du0, 2) if -1e-6 <= du0 <= span[0] + 1e-6 else 0.0, round(dv0, 2) if -1e-6 <= dv0 <= span[1] + 1e-6 else 0.0)
+            datum = (datum[0] if ox else 0.0, datum[1] if oy else 0.0)   # only where the view already has coordinates
+            if datum[0]: ox = sorted(set(ox) | {datum[0]})
+            if datum[1]: oy = sorted(set(oy) | {datum[1]})
         info[n] = {"groups": groups, "hdim": bool(hdim) and not ox, "vdim": bool(vdim) and not oy, "holes": has_hx, "nh": nh, "nv": nv,
-                   "dh": dh, "dv": dv, "cw": cw, "ox": ox, "oy": oy}
+                   "dh": dh, "dv": dv, "cw": cw, "ox": ox, "oy": oy, "datum": datum}
     # sizes on paper per scale
     def boxes(s):
         out = {}
         for n in names:
             pv, I = views[n], info[n]
             w, h = (pv["hi2"] - pv["lo2"]) * s
-            out[n] = (w, h, {"l": 8 + 9 * I["nv"] + ordinate_room(I["oy"], s), "b": 8 + 9 * I["nh"] + ordinate_room(I["ox"], s), "t": 7 + 9 * len(I["dh"]),
+            dx0, dy0 = I.get("datum", (0.0, 0.0))
+            out[n] = (w, h, {"l": 8 + 9 * I["nv"] + ordinate_room([y - dy0 for y in I["oy"]], s), "b": 8 + 9 * I["nh"] + ordinate_room([x - dx0 for x in I["ox"]], s), "t": 7 + 9 * len(I["dh"]),
                              "r": 8 + 9 * len(I["dv"]) + (I["cw"] + 16 if I["groups"] else 0)})
         if "flat" in info:
             pv, I = pvs["flat"], info["flat"]
@@ -728,15 +749,23 @@ def draw_sheet(p, plan, opts, rows, fits, meta):
     def layout(s, W, H):
         bx = boxes(s)
         cols, rws = {}, {}
+        cells = {GRID[n] for n in names}
+        spill = []   # views whose callouts may run into an empty cell on their right
         for n in names:
             c, r = GRID[n]
             w, h, m = bx[n]
-            cols[c] = max(cols.get(c, 0), w + m["l"] + m["r"])
+            if m["r"] > 8 and not any(cc > c and rr == r for cc, rr in cells):
+                cols[c] = max(cols.get(c, 0), w + m["l"] + 8)
+                spill.append((c, w + m["l"] + m["r"]))
+            else:
+                cols[c] = max(cols.get(c, 0), w + m["l"] + m["r"])
             rws[r] = max(rws.get(r, 0), h + m["t"] + m["b"])
         extra = [k for k in ("sec", "flat", "iso") if k in bx]
         free_c = max(cols) + 1
         aw, ah = W - 30, H - 20 - TB_H - 4
         gw, gh = sum(cols.values()), sum(rws.values())
+        for c, need in spill:
+            gw = max(gw, sum(v for k, v in cols.items() if k < c) + need)
         ew = [bx[k][0] + bx[k][2]["l"] + bx[k][2]["r"] for k in extra]
         eh = [bx[k][1] + bx[k][2]["t"] + bx[k][2]["b"] for k in extra]
         right = (gw + (max(ew) if extra else 0), max(gh, sum(eh)))
@@ -744,10 +773,10 @@ def draw_sheet(p, plan, opts, rows, fits, meta):
         if os.environ.get("DRAWDEBUG"):
             print("layout s=%g %gx%g grid %.0fx%.0f right %.0fx%.0f below %.0fx%.0f avail %.0fx%.0f" % (s, W, H, gw, gh, right[0], right[1], below[0], below[1], aw, ah), {k: (round(v[0]), round(v[1]), {q: round(z) for q, z in v[2].items()}) for k, v in bx.items()})
         if right[0] <= aw and right[1] <= ah:
-            return True, bx, cols, rws, extra, "right"
+            return True, bx, cols, rws, extra, "right", gw
         if below[0] <= aw and below[1] <= ah:
-            return True, bx, cols, rws, extra, "below"
-        return False, bx, cols, rws, extra, "right"
+            return True, bx, cols, rws, extra, "below", gw
+        return False, bx, cols, rws, extra, "right", gw
 
     want_sheet = (opts.get("sheet") or "").upper()
     best = {}
@@ -775,7 +804,7 @@ def draw_sheet(p, plan, opts, rows, fits, meta):
         nm, W, H = SHEETS[-1]
         a, b = SCALES[-1]
         choice = (nm, W, H, a, b, a / b, layout(a / b, W, H)[1:])
-    nm, W, H, a, b, s, (bx, cols, rws, extra, where_) = choice
+    nm, W, H, a, b, s, (bx, cols, rws, extra, where_, gw_) = choice
     sh = Sheet()
     # frame
     sh.line([(20, 10), (W - 10, 10), (W - 10, H - 10), (20, H - 10), (20, 10)], "frame")
@@ -799,7 +828,7 @@ def draw_sheet(p, plan, opts, rows, fits, meta):
         ty = rowy[r] - max((bx[k][2]["t"] for k in names if GRID[k][1] == r), default=m["t"])
         placed[n] = (lx, ty - h)
     if where_ == "right":
-        ex_x, ey = x, top
+        ex_x, ey = max(x, x0 + gw_), top   # past any callouts that run into an empty cell
         for k in extra:
             w, h, m = bx[k]
             placed[k] = (ex_x + m["l"], ey - m["t"] - h)
@@ -843,10 +872,11 @@ def draw_sheet(p, plan, opts, rows, fits, meta):
                 sh.line([(cc[0] - rr, cc[1]), (cc[0] + rr, cc[1])], "center")
                 sh.line([(cc[0], cc[1] - rr), (cc[0], cc[1] + rr)], "center")
         # hole positions, then overall sizes beyond them
+        dx0, dy0 = I.get("datum", (0.0, 0.0))
         if I["ox"]:
-            ordinate(sh, org, [(x * s, x) for x in I["ox"]], True, org[1], org[1] - 6)
+            ordinate(sh, org, [(x * s, x - dx0) for x in I["ox"]], True, org[1], org[1] - 6, zero=dx0 * s)
         if I["oy"]:
-            ordinate(sh, org, [(y * s, y) for y in I["oy"]], False, org[0], org[0] - 6)
+            ordinate(sh, org, [(y * s, y - dy0) for y in I["oy"]], False, org[0], org[0] - 6, zero=dy0 * s)
         if I["hdim"]:
             dim_linear(sh, (org[0], org[1]), (org[0] + w, org[1]), org[1] - 8 - ordinate_room(I["ox"], s), w / s, True)
         if I["vdim"]:

@@ -1903,6 +1903,17 @@ def html(sets, path, title, rev=""):
 
 
 # ------------------------------------------------------------ selftest -------
+DRAWFAR = """include <fits.scad>
+part = "all";
+parts = [["pp","Pocket plate"]];
+drawing = [["sheet","pp","origin=30,20,0","views=front,top"], ["hole","pp",15,"H7"]];
+module pick(n){ if(part=="all"||part==n) children(); }
+pick("pp") difference(){
+  cube([60,40,10]);
+  for (x=[15,45]) translate([x,20,-1]) { cylinder(d=8.5,h=12,$fn=48); cylinder(d=fit_mid("H7",15),h=7,$fn=64); }
+}
+"""
+
 DRAWSELF = """include <fits.scad>
 use <sheet.scad>
 part = "all";
@@ -2210,6 +2221,25 @@ pick("l") translate([20,0,4.02]) cube([5,5,1]);
     res.append(("drawings: section on the plate, flat pattern on the bent tab, 3 sheets in PDF and clean DXFs, fits.scad, bundled",
                 "section A-A" in o9 and "flat pattern" in o9 and "flat pattern: Ø5 THRU" in o9 and pages >= 3 and dxf_ok and "report: h7max 22.021" in o9
                 and bool(zd) and any(n.endswith("dw_drawings.pdf") for n in zipfile.ZipFile(os.path.join(dd_, zd[0])).namelist())))
+    # far-side counterbore on a through hole (dowel pocket) and coordinates from a datum instead of the corner
+    fd2 = os.path.join(dd_, "far.scad")
+    open(fd2, "w").write(DRAWFAR)
+    b10 = io.StringIO()
+    with contextlib.redirect_stdout(b10):
+        try:
+            main([fd2, "--drawings"])
+        except SystemExit:
+            pass
+    o10 = b10.getvalue()
+    txts = []
+    try:
+        import ezdxf
+        fdx = os.path.join(dd_, "far_drawings", "Pocket_plate.dxf")
+        txts = [e.dxf.text for e in ezdxf.readfile(fdx).modelspace() if e.dxftype() == "TEXT"]
+    except Exception:
+        pass
+    res.append(("drawings: far-side H7 pocket on a through hole called out, coordinates from the origin= datum (-15 / 15)",
+                "2× Ø8.5 THRU  ⌴Ø15 H7 (+0.018/0) ↧6 FAR SIDE" in o10 and "-15" in txts and "15" in txts and "-20" in txts))
     hf = subprocess.run([sys.executable, "-I", os.path.join(HERE, "hardware.py"), "fit", "22", "H7/g6"], capture_output=True, text=True).stdout
     res.append(("hardware.py fit: 22 H7/g6 is a clearance fit of 0.007 to 0.041 mm", "H7/g6: clearance fit, 0.007 to 0.041 mm clearance" in hf))
     hp = subprocess.run([sys.executable, "-I", os.path.join(HERE, "hardware.py"), "pick", "M3", "--grip", "9.5", "--nut"], capture_output=True, text=True).stdout
