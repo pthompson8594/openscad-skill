@@ -13,7 +13,7 @@ Usage:  python3 -I scan2cad.py COMMAND ...   (outputs go next to the input file)
   deviation SCAN MODEL.stl [--bands z,z..] [--exclude-z A:B]   scan-to-model distance per z band
   --selftest                           synthetic tilted scan with planted features; must end PASS
 
-Needs trimesh, scipy, matplotlib, fast_simplification, rtree (installed on first run);
+Needs trimesh, scipy, matplotlib, fast_simplification, rtree, networkx (installed on first run);
 cadquery for STEP (installed on first build). Lengths in mm.
 """
 import sys, os, json, math, argparse, subprocess, shutil
@@ -28,7 +28,7 @@ def need(*mods):
         subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--break-system-packages"] + miss, check=False)
         importlib.invalidate_caches()
 
-need("trimesh", "scipy", "matplotlib", "fast_simplification", "rtree")
+need("trimesh", "scipy", "matplotlib", "fast_simplification", "rtree", "networkx")
 import trimesh
 import matplotlib; matplotlib.use("Agg"); import matplotlib.pyplot as plt
 
