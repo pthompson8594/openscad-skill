@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.6.1 - unreleased
+
+- **Point-cloud scans are caught.** A PLY with points but no faces, such as
+  Revopoint's fused `fuse.ply`, used to crash `scan2cad.py`. It now stops with a
+  clear message asking for the meshed export (`..._mesh.ply` on Revo Scan and
+  MIRACO), and the skill checks the PLY header before measuring. Tested on a
+  MIRACO scan: the meshed export (1.3 million faces) measures as before. The
+  self-test covers the point-cloud case.
+- **README:** which file to export from a scanner, and the point-cloud limit.
+
 ## 2.6.0 - 2026-11-30
 
 From designing a transmission adapter plate from a 9-million-triangle scan:

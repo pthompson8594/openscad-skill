@@ -3,7 +3,8 @@
 
 Usage:  python3 -I scan2cad.py COMMAND ...   (outputs go next to the input file)
 
-Any MESH may be .stl/.obj/.ply/.off/.3mf or a .zip holding one (extracted beside the zip).
+Any MESH may be .stl/.obj/.ply/.off/.3mf or a .zip holding one (extracted beside the zip). A face-less PLY
+(point cloud, e.g. Revopoint *fuse.ply) is refused with a request for the meshed export (*_mesh.ply).
 
   inspect   MESH                       stats, bodies, open/watertight, resolution, 6-view PNG;
                                        non-STL input -> MESH_full.stl; huge input -> light MESH_work.stl too
@@ -67,7 +68,13 @@ def load(p):
     q = resolve(p)
     # STL stores loose triangles and needs its vertices merged; indexed formats (OBJ, PLY, ...) don't, and skipping
     # the merge keeps a 9M-triangle scan inside a few GB of memory
-    return trimesh.load(q, force="mesh", process=q.lower().endswith(".stl"))
+    m = trimesh.load(q, force="mesh", process=q.lower().endswith(".stl"))
+    if m is None or len(getattr(m, "faces", ())) == 0:
+        raise SystemExit(f"POINT CLOUD, NOT A MESH: {os.path.basename(q)} has points but no faces - nothing to measure.\n"
+                         "Ask for the meshed export instead. Revopoint (Revo Scan / MIRACO): run Mesh after Fuse and export "
+                         "the meshed model - the file is usually *_mesh.ply, while *fuse.ply is only the fused point cloud. "
+                         "Other scanners: export the mesh/STL step, not the point cloud.")
+    return m
 
 def fit_circle(p):
     A = np.c_[2*p[:, 0], 2*p[:, 1], np.ones(len(p))]
@@ -985,9 +992,22 @@ def selftest_face(d, res):
                 "zip: using bellscan.obj" in txt and "origin: auto" in txt and len(hs) == 3 and sum(len(h["at"]) for h in hs) == 11
                 and sum(1 for h in hs if h.get("pocket") and abs(h["pocket"]["depth"] - 9.5) < 0.8) == 1))
 
+def selftest_point_cloud(d, res):
+    # a scanner's fused point cloud (PLY with vertices + normals, no faces) is refused with a clear ask, not a crash
+    p = os.path.join(d, "scan_fuse.ply")
+    pts = np.random.default_rng(5).normal(size=(500, 3)).astype("<f4"); nrm = pts / np.linalg.norm(pts, axis=1, keepdims=True)
+    with open(p, "wb") as f:
+        f.write(b"ply\nformat binary_little_endian 1.0\ncomment created by revopoint 3D\nelement vertex 500\n"
+                + b"".join(b"property float %s\n" % k for k in (b"x", b"y", b"z", b"nx", b"ny", b"nz")) + b"end_header\n")
+        f.write(np.hstack([pts, nrm.astype("<f4")]).tobytes())
+    try: load(p); msg = ""
+    except SystemExit as e: msg = str(e)
+    res.append(("point-cloud PLY refused with a request for the meshed export", "POINT CLOUD, NOT A MESH" in msg and "_mesh.ply" in msg))
+
 def selftest():
     import tempfile
     d = tempfile.mkdtemp(); res = []
+    selftest_point_cloud(d, res)
     selftest_turned(d, res)
     selftest_face(d, res)
     ok = bool(res) and all(r[1] for r in res)

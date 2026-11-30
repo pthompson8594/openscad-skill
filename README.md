@@ -152,6 +152,15 @@ spacers, pulleys) and parts with a flat mating face (flanges, bellhousings).
 Freeform shapes still need hand modelling, and surfaces the scanner never saw
 have to be measured or assumed. The skill asks which.
 
+**Which file do I export from my scanner?**
+The meshed model, not the point cloud. Scanner software usually saves both: a
+point cloud is only dots, with no surface to measure. On a Revopoint scanner
+(Revo Scan or a MIRACO), run Mesh after Fuse and export that: the file is
+usually named `..._mesh.ply`, while `...fuse.ply` is the fused point cloud. A
+MIRACO can export straight to a USB flash drive, so no Revo Scan on the PC
+(and no Windows) is needed. If you attach a point cloud, the skill says so and
+asks for the meshed file rather than guessing a surface.
+
 **Can it design an adapter plate from a scan, such as an engine-to-transmission
 plate?**
 Yes, for the side it has a scan of. It finds the mating face and the shaft
@@ -303,6 +312,8 @@ Run it with `--clash --check --bom`.
   (turned parts and plates). Other printed parts export as STL.
 - Scan to solid handles turned parts and flat mating faces. Freeform or boxy
   scanned parts still need modelling by hand from the measurements.
+- Scans must be meshes. A point cloud (such as Revopoint's `fuse.ply`) is
+  refused with a request for the meshed export.
 - A scan only shows what the scanner saw. Undersides, the far side and the
   inside of small holes (beyond about one diameter deep) are missing, and the
   skill asks rather than guessing them. Thread sizes cannot be read from a scan.
