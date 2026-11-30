@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.5.0 - unreleased
+## 2.5.0 - 2026-11-30
 
 - **Scan to solid.** `scan2cad.py` turns a 3D scan or mesh into a parametric
   model that matches it: `.scad` source plus a true STEP (real cylinders, cones,
