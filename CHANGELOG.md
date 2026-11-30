@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.7.0 - unreleased
+## 2.7.0 - 2026-11-30
 
 From turning a MIRACO scan of a brake caliper into STEP files for a CAD assembly:
 
