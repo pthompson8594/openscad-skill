@@ -94,6 +94,13 @@ or design a part that bolts to a scanned one.
   starter spec for a plate on the face, a hole table, a simplified watertight
   copy of the scanned part to check the fit against, and measures how far the
   scan is from the finished model.
+- **Freeform scans into a CAD assembly:** for cast parts that don't rebuild
+  from planes and cylinders (a brake caliper, a housing), it closes the scan
+  into a solid even where the scanner never looked, and gives two STEP files in
+  the same frame: an exact-shape one for clearance checks and a light one with
+  the bolt holes as true cylinders, for designing a bracket against. It finds
+  holes from the partial arcs a scanner sees inside them, including
+  counterbores, and sets the frame on two bolt holes.
 
   ![The hub scan coloured by its distance from the rebuilt model: almost all within 0.2 mm](docs/images/scan-deviation.png)
 - **Flat cut files:** for laser, plasma or waterjet work it flattens every
@@ -161,6 +168,17 @@ MIRACO can export straight to a USB flash drive, so no Revo Scan on the PC
 (and no Windows) is needed. If you attach a point cloud, the skill says so and
 asks for the meshed file rather than guessing a surface.
 
+**Can it turn a scan of a brake caliper or another casting into a STEP for my
+CAD assembly?**
+Yes, as reference geometry rather than an editable model. You get an
+exact-shape STEP (made of triangles, about 13 MB zipped for a caliper) for
+clearance and interference checks, and a simplified STEP whose body is a stack
+of outline slices with the measured bolt holes as true cylinders, light enough
+to design a bracket against. Both sit in a frame set on two bolt holes. Surfaces
+the scanner never saw are closed by following the surrounding shape, and the
+skill says where. Hole sizes are what the scanner saw, so it asks you to confirm
+threads and to measure one spacing with calipers to check the scale.
+
 **Can it design an adapter plate from a scan, such as an engine-to-transmission
 plate?**
 Yes, for the side it has a scan of. It finds the mating face and the shaft
@@ -220,7 +238,7 @@ Be aware of this before using it. On first use the skill may install:
   download, about 165 MB installed.
 - For scans only (`scripts/scan2cad.py`): `trimesh`, `matplotlib`,
   `fast_simplification`, `rtree`, `networkx`, `scikit-image` and `shapely` from
-  PyPI, on its first run.
+  PyPI, on its first run; for freeform scans also `libigl` and `pymeshfix`.
 - BOSL2 v2.0.768 from GitHub (`bash scripts/get_bosl2.sh`, about 6 MB) into
   OpenSCAD's user library folder, only for models that use it or the hardware
   layer.
@@ -310,8 +328,12 @@ Run it with `--clash --check --bom`.
   short straight segments, as fine as the model's `$fn`.
 - STEP and cut files cover flat and bent sheet, and parts rebuilt from a scan
   (turned parts and plates). Other printed parts export as STL.
-- Scan to solid handles turned parts and flat mating faces. Freeform or boxy
-  scanned parts still need modelling by hand from the measurements.
+- Scan to solid rebuilds turned parts and flat mating faces as clean geometry.
+  Freeform castings get reference STEPs instead (an exact faceted solid and a
+  simplified envelope with true holes); an editable model of one still needs
+  modelling by hand from the measurements.
+- A faceted STEP is large: about 2.5 KB per triangle, so 25,000 triangles make
+  about 60 MB (13 MB zipped).
 - Scans must be meshes. A point cloud (such as Revopoint's `fuse.ply`) is
   refused with a request for the meshed export.
 - A scan only shows what the scanner saw. Undersides, the far side and the
@@ -348,7 +370,8 @@ Run it with `--clash --check --bom`.
   software and cut a test piece first.
 - Tested on Linux with OpenSCAD 2021.01 and the 2025.01 WebAssembly build.
   The self-test passes on both. Scan to solid was tested on a wheel hub scan
-  (1.9 million triangles) and a transmission scan (9.1 million).
+  (1.9 million triangles) and a transmission scan (9.1 million); the freeform
+  route on a brake caliper scan from a Revopoint MIRACO (1.3 million).
 
 ## Security and privacy
 

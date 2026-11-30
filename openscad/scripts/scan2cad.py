@@ -22,10 +22,18 @@ Any MESH may be .stl/.obj/.ply/.off/.3mf or a .zip holding one (extracted beside
   shell     MESH [--pitch 3] [--clip-z Z]   watertight simplified copy (reference body for fit and clash checks)
   build     SPEC.json [--no-step] [--no-stl]   -> NAME.scad (+parts/drawing tables), NAME.stl, NAME.step, NAME_holes.csv
   deviation SCAN MODEL.stl [--bands z,z..] [--exclude-z A:B]   scan-to-model distance per z band
-  --selftest                           synthetic scans (turned hub + flat bellhousing face); must end PASS
+  bores     MESH --z=ZTOP,ZBOT [--step S] [--near X,Y]   round holes/bosses along Z from partial arcs: diameter
+                                       steps, boss OD, lean, spacings, a two-hole frame command -> MESH_bores.json
+  frame     MESH [MESH..] --a=X,Y --b=X,Y [--z=Z]   origin on hole A at z, +X toward hole B -> MESH_frame.stl
+  solid     MESH [--hole=X,Y,D[,Z0,Z1]..] [--pitch 0.7] [--thr 0.35]   closed solid of an open scan (winding number),
+                                       measured holes cut -> MESH_solid.stl
+  meshstep  SOLID [--faces 25000] [--no-zip]   faceted STEP solid (exact shape; ~2.5 KB per triangle) + zip
+  envelope  SOLID [--hole=..] [--against SCAN] [--band 6] [--name N]   outline bands + true holes -> N.json + build
+  --selftest                           synthetic scans (point cloud, turned hub, bellhousing face, freeform casting); PASS
 
 Needs trimesh, scipy, matplotlib, fast_simplification, rtree, networkx, scikit-image, shapely
-(installed on first run); cadquery for STEP (installed on first build). Lengths in mm.
+(installed on first run); cadquery for STEP (installed on first build); libigl, manifold3d, pymeshfix for the
+freeform commands (installed on first use). Lengths in mm. Negative values after an option need '=' (--z=-58,-84).
 """
 import sys, os, json, math, argparse, subprocess, shutil, zipfile
 import numpy as np
@@ -36,7 +44,7 @@ WORK_FACES = 600000
 
 def need(*mods):
     import importlib.util
-    pipname = {"skimage": "scikit-image"}
+    pipname = {"skimage": "scikit-image", "igl": "libigl"}
     miss = [m for m in mods if importlib.util.find_spec(m) is None]
     if miss:
         subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--break-system-packages"] + [pipname.get(m, m) for m in miss], check=False)
@@ -647,6 +655,280 @@ def build(spec, stl=True, step=True):
         if not st["valid"] or st["solids"] != 1: say("STEP PROBLEM: expected one valid solid")
     return out
 
+# ------------------------------------------------------------------ freeform -----
+# Freeform parts (castings such as calipers, housings, brackets): no clean rebuild, so a closed solid from the scan
+# (winding number), a faceted STEP of it, a light envelope from outline bands, and bores found from partial arcs.
+
+class quiet:
+    """Silence C/C++ libraries (OCC, MeshFix) that print straight to the terminal, past Python's sys.stdout."""
+    def __enter__(self):
+        sys.stdout.flush(); self.save = [os.dup(1), os.dup(2)]; self.null = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(self.null, 1); os.dup2(self.null, 2); return self
+    def __exit__(self, *e):
+        sys.stdout.flush(); os.dup2(self.save[0], 1); os.dup2(self.save[1], 2)
+        for f in self.save + [self.null]: os.close(f)
+
+def parse_holes(specs):
+    """--hole X,Y,D[,Z0,Z1] (repeatable) -> [(x, y, d, z0|None, z1|None)]"""
+    out = []
+    for s in specs or []:
+        v = nums(s)
+        if len(v) not in (3, 5): raise SystemExit(f"--hole wants X,Y,D or X,Y,D,Z0,Z1, got {s}")
+        out.append((v[0], v[1], v[2], v[3] if len(v) == 5 else None, v[4] if len(v) == 5 else None))
+    return out
+
+def open_gaps(m):
+    """Boundary loops of an open mesh -> [(points, largest span mm)], largest first."""
+    import networkx as nx
+    m = m.copy(); m.merge_vertices()
+    e = m.edges_sorted; u, c = np.unique(e, axis=0, return_counts=True); b = u[c == 1]
+    if not len(b): return []
+    G = nx.Graph(); G.add_edges_from(b.tolist())
+    L = [(len(k), float(np.ptp(m.vertices[list(k)], axis=0).max())) for k in nx.connected_components(G)]
+    return sorted(L, key=lambda t: -t[1])
+
+def winding(V, F, Q, chunk=2000000):
+    need("igl"); import igl
+    V = np.ascontiguousarray(V, np.float64); F = np.ascontiguousarray(F, np.int64)
+    return np.concatenate([igl.fast_winding_number(V, F, np.ascontiguousarray(Q[i:i + chunk], np.float64))
+                           for i in range(0, len(Q), chunk)]) if len(Q) else np.zeros(0)
+
+def decimate(m, n):
+    import fast_simplification
+    if len(m.faces) <= n: return m.copy()
+    v, f = fast_simplification.simplify(np.asarray(m.vertices, np.float32), np.asarray(m.faces, np.int64), 1 - n/len(m.faces), agg=7)
+    return trimesh.Trimesh(v, f)
+
+def close_mesh(d):
+    """Repair what decimation breaks (non-manifold edges, slivers). MeshFix first (keeps the largest body);
+    fallback: drop the faces at bad edges and refill."""
+    try:
+        need("pymeshfix"); import pymeshfix
+        with quiet():
+            v, f = pymeshfix.clean_from_arrays(np.asarray(d.vertices, np.float64), np.asarray(d.faces, np.int32))
+        r = trimesh.Trimesh(v, f)
+        if r.is_watertight and abs(r.volume) > 0.98*abs(d.volume): trimesh.repair.fix_normals(r); return r
+    except Exception: pass
+    for _ in range(5):
+        d.merge_vertices(); d.update_faces(d.nondegenerate_faces()); d.update_faces(d.unique_faces()); d.remove_unreferenced_vertices()
+        if d.is_watertight: break
+        e = np.sort(d.faces[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2), axis=1)
+        _, inv, c = np.unique(e, axis=0, return_inverse=True, return_counts=True)
+        bad = np.unique(np.nonzero(c[inv.ravel()] > 2)[0] // 3)
+        if len(bad): d.update_faces(np.setdiff1d(np.arange(len(d.faces)), bad)); d.remove_unreferenced_vertices()
+        trimesh.repair.fill_holes(d)
+    trimesh.repair.fix_normals(d)
+    return d
+
+def cut_holes(m, holes, margin=2.0):
+    need("manifold3d")
+    lo, hi = m.bounds[:, 2] - margin, m.bounds[:, 2] + margin
+    cyl = []
+    for x, y, d, z0, z1 in holes:
+        a = lo[0] if z0 is None else max(z0, lo[0]); b = hi[1] if z1 is None else min(z1, hi[1])
+        c = trimesh.creation.cylinder(radius=d/2, height=b - a, sections=96); c.apply_translation([x, y, (a + b)/2]); cyl.append(c)
+    return trimesh.boolean.difference([m] + cyl, engine="manifold") if cyl else m
+
+def make_solid(m, pitch=0.7, thr=0.35, max_cells=25e6, work_faces=300000):
+    """Closed solid from an open scan: generalised winding number on a grid (inside ~1, outside ~0, gaps ~0.5),
+    marching cubes at thr. Unlike voxel closing, big gaps (the side never scanned) don't hollow the part out."""
+    from skimage import measure
+    w = decimate(m, work_faces)
+    lo = w.bounds[0] - 3*pitch; hi = w.bounds[1] + 3*pitch
+    pitch = max(pitch, float(np.prod(hi - lo)/max_cells) ** (1/3))
+    ax = [np.arange(lo[i], hi[i] + pitch, pitch) for i in range(3)]
+    Q = np.stack(np.meshgrid(*ax, indexing="ij"), -1).reshape(-1, 3)
+    W = winding(w.vertices, w.faces, Q).reshape([len(a) for a in ax]); del Q
+    if (W < -0.5).sum() > (W > 0.5).sum(): W = -W   # scan with inward-facing normals
+    vs, fs, _, _ = measure.marching_cubes(np.pad(W, 1, constant_values=0).astype(np.float32), thr)
+    s = trimesh.Trimesh((vs - 1)*pitch + lo, fs[:, ::-1]); s.merge_vertices()
+    parts = sorted(s.split(only_watertight=True), key=lambda b: -abs(b.volume))
+    if not parts: raise SystemExit("solid: nothing enclosed - is this a surface scan of a part?")
+    keep = [b for b in parts if abs(b.volume) > 0.005*abs(parts[0].volume)]
+    s = trimesh.util.concatenate(keep); trimesh.smoothing.filter_taubin(s, iterations=6)
+    if s.volume < 0: s.invert()
+    return s, pitch, len(parts) - len(keep)
+
+def mesh_to_step(d, path):
+    """Faceted STEP solid from a closed triangle mesh: shared vertices and edges, so no sewing; ShapeFix orients it.
+    (OCC's STL reader gives a loose face soup here - no shell, no solid.)"""
+    need("cadquery")
+    from OCP.gp import gp_Pnt
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex, BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeWire, BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakeSolid
+    from OCP.BRep import BRep_Builder
+    from OCP.TopoDS import TopoDS_Shell
+    from OCP.ShapeFix import ShapeFix_Shell, ShapeFix_Solid
+    from OCP.BRepCheck import BRepCheck_Analyzer
+    from OCP.GProp import GProp_GProps
+    from OCP.BRepGProp import BRepGProp
+    from OCP.STEPControl import STEPControl_Writer, STEPControl_AsIs
+    from OCP.Interface import Interface_Static
+    V = [BRepBuilderAPI_MakeVertex(gp_Pnt(*map(float, p))).Vertex() for p in d.vertices]; E = {}
+    def edge(a, b):
+        k = (a, b) if a < b else (b, a)
+        if k not in E: E[k] = BRepBuilderAPI_MakeEdge(V[k[0]], V[k[1]]).Edge()
+        return E[k]
+    B = BRep_Builder(); sh = TopoDS_Shell(); B.MakeShell(sh); bad = 0
+    for a, b, c in d.faces:
+        wi = BRepBuilderAPI_MakeWire(edge(a, b), edge(b, c), edge(c, a))
+        fm = BRepBuilderAPI_MakeFace(wi.Wire(), True) if wi.IsDone() else None
+        if fm is None or not fm.IsDone(): bad += 1; continue
+        B.Add(sh, fm.Face())
+    sh.Closed(True); fx = ShapeFix_Shell(sh); fx.Perform()
+    so = BRepBuilderAPI_MakeSolid(fx.Shell()).Solid(); fs = ShapeFix_Solid(so); fs.Perform(); so = fs.Solid()
+    g = GProp_GProps(); BRepGProp.VolumeProperties_s(so, g)
+    w = STEPControl_Writer(); Interface_Static.SetCVal_s("write.step.schema", "AP214"); Interface_Static.SetCVal_s("write.step.unit", "MM")
+    with quiet(): w.Transfer(so, STEPControl_AsIs); w.Write(path)
+    return {"valid": bool(BRepCheck_Analyzer(so).IsValid()), "volume": abs(g.Mass()), "bad_faces": bad}
+
+def slice_chains(m, z, spacing=0.2):
+    """Section at z -> ordered polylines [(xy (n,2), face index per point)] (open arcs included), resampled at the mesh's
+    own section spacing but never finer than `spacing` mm, so a fitting window spans a real arc on any mesh density."""
+    import networkx as nx
+    L, fi = trimesh.intersections.mesh_plane(m, [0, 0, 1], [0, 0, z], return_faces=True)
+    if not len(L): return []
+    k = np.round(L[:, :, :2].reshape(-1, 2), 5); _, ids = np.unique(k, axis=0, return_inverse=True); ids = ids.reshape(-1, 2)
+    seg = float(np.median(np.linalg.norm(L[:, 0, :2] - L[:, 1, :2], axis=1))); spacing = max(spacing, seg)   # never finer than the mesh
+    pos = {}; G = nx.Graph()
+    for (a, b), s, f in zip(ids, L, fi):
+        if a == b: continue
+        G.add_edge(int(a), int(b), f=int(f)); pos[int(a)] = s[0, :2]; pos[int(b)] = s[1, :2]
+    out = []
+    for comp in nx.connected_components(G):
+        if len(comp) < 6: continue
+        sub = G.subgraph(comp); ends = [n for n in comp if sub.degree(n) == 1]
+        order = list(nx.dfs_preorder_nodes(sub, ends[0] if ends else next(iter(comp))))
+        xy = np.array([pos[n] for n in order])
+        fa = np.array([sub.edges[order[i], order[i + 1]]["f"] if sub.has_edge(order[i], order[i + 1]) else -1 for i in range(len(order) - 1)] + [-1])
+        # even spacing, so a fitting window spans the same arc length on any mesh density
+        sl = np.r_[0, np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]
+        if sl[-1] < 12*spacing: continue
+        t = np.arange(0, sl[-1], spacing); j = np.clip(np.searchsorted(sl, t, side="right") - 1, 0, len(xy) - 2)
+        w = ((t - sl[j])/np.maximum(sl[j + 1] - sl[j], 1e-12))[:, None]
+        out.append((xy[j]*(1 - w) + xy[j + 1]*w, fa[j]))
+    return out
+
+def kasa(P):
+    """Batched algebraic circle fit: P (k,n,2) -> cx, cy, r, rms."""
+    x, y = P[..., 0], P[..., 1]; A = np.stack([x, y, np.ones_like(x)], -1); b = x*x + y*y
+    AtA = np.einsum("kni,knj->kij", A, A) + 1e-9*np.eye(3); Atb = np.einsum("kni,kn->ki", A, b)
+    s = np.linalg.solve(AtA, Atb[..., None])[..., 0]; cx, cy = s[:, 0]/2, s[:, 1]/2; r = np.sqrt(np.maximum(s[:, 2] + cx*cx + cy*cy, 0))
+    rms = np.sqrt(np.mean((np.hypot(x - cx[:, None], y - cy[:, None]) - r[:, None])**2, axis=1))
+    return cx, cy, r, rms
+
+def find_bores(m, z0, z1, step=1.0, rmin=1.5, rmax=15.0, win=16, near=None, near_r=20.0):
+    """Round holes and bosses along Z from partial arcs: scanners see only part of a hole wall, so complete section
+    loops (circles) are rare. Fits short windows along every section chain, keeps the circular ones, then stacks them
+    through z. -> list of stacks with diameter steps, lean, hole/boss (from face normals)."""
+    from scipy.optimize import least_squares
+    hits = []
+    for z in np.arange(z0, z1 - 1e-9, -abs(step)) if z0 > z1 else np.arange(z0, z1 + 1e-9, abs(step)):
+        for xy, fa in slice_chains(m, float(z)):
+            if near is not None and np.min(np.hypot(*(xy - near).T)) > near_r: continue
+            n = len(xy)
+            if n < win: continue
+            st = list(range(0, n - win + 1, 4)); P = np.stack([xy[i:i + win] for i in st])
+            cx, cy, r, rms = kasa(P)
+            ok = (r > rmin) & (r < rmax) & (rms < 0.03 + 0.004*r)
+            if not ok.any(): continue
+            C = np.c_[cx, cy, r][ok]; S = np.array(st)[ok]; used = np.zeros(len(C), bool)
+            for i in range(len(C)):
+                if used[i]: continue
+                g = (~used) & (np.hypot(C[:, 0] - C[i, 0], C[:, 1] - C[i, 1]) < 0.8) & (abs(C[:, 2] - C[i, 2]) < 0.5); used |= g
+                idx = np.unique(np.concatenate([np.arange(s, s + win) for s in S[g]]))
+                Q = xy[idx]; F = fa[idx]
+                fun = lambda p: np.hypot(Q[:, 0] - p[0], Q[:, 1] - p[1]) - p[2]
+                p = least_squares(fun, C[g].mean(0), loss="soft_l1", f_scale=0.05).x
+                res = np.abs(fun(p)); ang = np.degrees(np.arctan2(Q[:, 1] - p[1], Q[:, 0] - p[0]))
+                cover = 10*len(np.unique(np.floor(ang/10)))
+                if np.median(res) > 0.08 or cover < 60 or not (rmin < p[2] < rmax): continue
+                Fv = F[F >= 0]; nrm = m.face_normals[Fv][:, :2]; Qv = Q[F >= 0]
+                toward = np.sum(nrm*(p[:2] - Qv), 1) > 0 if len(Fv) else np.zeros(0, bool)
+                hits.append((float(z), p[0], p[1], 2*p[2], cover, float(toward.mean()) if len(toward) else 0.5))
+    if not hits: return []
+    H = np.array(hits); stacks = []; used = np.zeros(len(H), bool)
+    for i in np.argsort(-H[:, 4]):
+        if used[i]: continue
+        g = (~used) & (np.hypot(H[:, 1] - H[i, 1], H[:, 2] - H[i, 2]) < 1.2); used |= g
+        S = H[g]
+        if len(S) < 4: continue
+        # concentric rings: split the stack by diameter (a hole, its counterbore, the boss around it)
+        # diameters cluster around peaks; in-between readings (a slice through a step) belong to neither
+        grid = np.arange(S[:, 3].min() - 1, S[:, 3].max() + 1, 0.05)
+        dens = np.exp(-0.5*((grid[:, None] - S[None, :, 3])/0.2)**2).sum(1)
+        loc = np.array([dens[max(0, j - 40):j + 41].max() for j in range(len(grid))])   # strongest within +-2 mm
+        pk = [j for j in range(1, len(grid) - 1) if dens[j] >= dens[j - 1] and dens[j] > dens[j + 1] and dens[j] > max(2.5, 0.3*loc[j])]
+        groups = []   # peaks closer than 0.8 mm are one ring (a slight taper or flare)
+        for j in pk:
+            if groups and grid[j] - grid[groups[-1][-1]] < 0.8: groups[-1].append(j)
+            else: groups.append([j])
+        rings = []
+        if not groups: continue
+        for gq in groups:
+            lo_, hi_ = grid[gq[0]] - 0.35, grid[gq[-1]] + 0.35
+            R = S[(S[:, 3] > lo_) & (S[:, 3] < hi_)]
+            if len(R) < 5 or np.ptp(R[:, 0]) < 1.0: continue
+            tw = float(np.mean(R[:, 5]))
+            rings.append({"d": round(float(np.median(R[:, 3])), 3), "z_top": round(float(R[:, 0].max()), 2),
+                          "z_bot": round(float(R[:, 0].min()), 2), "slices": int(len(R)), "cover_deg": float(np.median(R[:, 4])),
+                          "normals_toward": round(tw, 2)})
+        if not rings: continue
+        dmin = min(r["d"] for r in rings)
+        for r in rings:   # a ring well outside a smaller one on the same axis is a boss; else trust the normals
+            r["kind"] = "boss" if r["d"] > dmin + 3 and r["normals_toward"] < 0.7 else ("hole" if r["normals_toward"] >= 0.3 or r["d"] < dmin + 3 else "boss")
+        holes = sorted([r for r in rings if r["kind"] == "hole"], key=lambda r: -r["z_top"])
+        main = max(rings, key=lambda r: r["slices"]); M = S[np.abs(S[:, 3] - main["d"]) < 0.5]
+        k = np.polyfit(M[:, 0], M[:, 1:3], 1) if np.ptp(M[:, 0]) > 3 else np.zeros((2, 2))
+        strong = any(r["slices"] >= 6 and r["z_top"] - r["z_bot"] >= 2 and r["cover_deg"] >= 80 for r in rings)
+        ref = min(holes, key=lambda r: r["d"]) if holes else main; C = S[np.abs(S[:, 3] - ref["d"]) < 0.5]   # centre from the bore itself
+        stacks.append({"x": float(np.median(C[:, 1])), "y": float(np.median(C[:, 2])), "lean_deg": float(np.degrees(np.arctan(np.hypot(*k[0])))),
+                       "kind": "hole" if holes else "boss", "strong": bool(strong), "steps": holes,
+                       "rings": sorted(rings, key=lambda r: r["d"]),
+                       "normals_agree": all(r["normals_toward"] > 0.7 or r["normals_toward"] < 0.3 for r in rings)})
+    return sorted(stacks, key=lambda s: (not s["strong"], s["kind"] != "hole", -sum(r["slices"] for r in s["rings"])))
+
+def frame_two_holes(ax, ay, bx, by, z=0.0):
+    """4x4: origin at hole A (x,y) on height z, +X toward hole B, Z unchanged (Z must already be the bolt axis)."""
+    ex = np.array([bx - ax, by - ay, 0.0]); ex /= np.linalg.norm(ex); ez = np.array([0, 0, 1.0]); ey = np.cross(ez, ex)
+    T = np.eye(4); T[:3, :3] = np.vstack([ex, ey, ez]); T[:3, 3] = -T[:3, :3] @ np.array([ax, ay, z]); return T
+
+def envelope_plates(s, band=6.0, grow=0.6, tol=0.4, min_area=15.0):
+    """Outline bands of a closed solid: union of sections through each band, grown slightly (contains the part)."""
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+    zlo, zhi = s.bounds[:, 2]; edges = list(np.arange(np.floor(zlo), np.ceil(zhi), band)) + [float(np.ceil(zhi))]
+    plates = []
+    for a, b in zip(edges[:-1], edges[1:]):
+        polys = []
+        for z in np.linspace(a + 0.05, b - 0.05, 7):
+            if not (zlo < z < zhi): continue
+            sec = s.section(plane_normal=[0, 0, 1], plane_origin=[0, 0, z])
+            if sec is None: continue
+            p2, _ = sec.to_2D(to_2D=np.eye(4)); polys += [p.buffer(0) for p in p2.polygons_full]
+        if not polys: continue
+        U = unary_union(polys).buffer(grow).buffer(-grow/3).simplify(tol)
+        for g in ([U] if isinstance(U, Polygon) else list(U.geoms)):
+            if g.area < min_area: continue
+            ext = list(g.exterior.coords)[:-1]
+            if not Polygon(ext).exterior.is_ccw: ext = ext[::-1]
+            plates.append({"label": f"band z{a:.0f}..{b:.0f}", "z0": round(float(a), 2), "z1": round(float(b), 2),
+                           "outline": {"polygon": [[round(x, 2), round(y, 2)] for x, y in ext]}})
+    return plates
+
+def containment(env, scan, ref=None, n=200000, seed=5):
+    """Share of the scan surface outside a closed envelope, and how far the envelope stands off the part (ref: the closed solid)."""
+    P, _ = trimesh.sample.sample_surface(scan, n, seed=seed)
+    out = winding(env.vertices, env.faces, P) < 0.5
+    dout = trimesh.proximity.closest_point(env, P[out])[1] if out.any() else np.zeros(1)
+    Q, _ = trimesh.sample.sample_surface(env, n//3, seed=seed + 1)
+    dq = trimesh.proximity.closest_point(decimate(scan if ref is None else ref, 300000), Q)[1]   # full-size meshes exhaust memory here
+    return {"outside_pct": 100*float(out.mean()), "outside_gt_0_5mm": int((dout > 0.5).sum()), "outside_median": float(np.median(dout)),
+            "standoff_median": float(np.median(dq)), "standoff_p90": float(np.percentile(dq, 90)), "standoff_max": float(dq.max())}
+
+def dev_stats(scan, mdl, n=200000):
+    P, _ = trimesh.sample.sample_surface(scan, n, seed=3); d = trimesh.proximity.closest_point(mdl, P)[1]
+    return np.percentile(d, [50, 95, 99]), float(np.mean(d > 1.0))*100
+
 # ------------------------------------------------------------------ commands -----
 def cmd_inspect(a):
     import gc
@@ -846,6 +1128,107 @@ def cmd_deviation(a):
             if len(seen) >= 8: break
 
 # ------------------------------------------------------------------ selftest -----
+def cmd_solid(a):
+    src = resolve(a.mesh); m = load(src)
+    gaps = open_gaps(m) if len(m.faces) < 4e6 else []
+    big = [g for g in gaps if g[1] > 20]
+    s, pitch, dropped = make_solid(m, a.pitch, a.thr)
+    holes = parse_holes(a.hole)
+    if holes: s = cut_holes(s, holes)
+    out = a.out or stem(src) + "_solid.stl"; s.export(out)
+    (p50, p95, p99), far = dev_stats(m, s)
+    say(f"solid -> {out}  watertight {s.is_watertight}  volume {s.volume/1000:.1f} cm3  faces {len(s.faces)}  grid {pitch:.2f} mm" +
+        (f"  ({dropped} specks dropped)" if dropped else ""))
+    say(f"scan -> solid: median {p50:.3f}  p95 {p95:.3f}  p99 {p99:.3f} mm; {far:.2f}% of the scan > 1 mm off (strays/specks)")
+    if big: say(f"CLOSED BY INFERENCE: {len(big)} open gaps over 20 mm (largest {big[0][1]:.0f} mm) were bridged following the "
+                "surrounding surface - tell the user those surfaces are approximate (a bridged face can sit a few mm proud)")
+    if holes: say(f"holes cut: {len(holes)}  (scanners barely see inside holes; the solid fills them partly)")
+    views(s, stem(out) + "_views.png", "solid"); say("views ->", stem(out) + "_views.png")
+    say("next: meshstep SOLID (exact-shape STEP); envelope SOLID (light STEP with true holes)")
+
+def cmd_meshstep(a):
+    src = resolve(a.mesh); m = load(src)
+    if not m.is_watertight: raise SystemExit("meshstep needs a closed mesh: run  solid MESH  first")
+    d = close_mesh(decimate(m, a.faces))
+    if not d.is_watertight: raise SystemExit("decimation left the mesh open; try a different --faces")
+    (p50, p95, p99), _ = dev_stats(m, d)
+    est = 2.5*len(d.faces)/1000
+    say(f"{len(d.faces)} triangles (input {len(m.faces)}): from input median {p50:.3f}  p95 {p95:.3f}  p99 {p99:.3f} mm; STEP ~{est:.0f} MB")
+    if est > 150: say("WARNING: very large STEP - CAD imports slowly; lower --faces")
+    out = a.out or stem(src) + ".step"; info = mesh_to_step(d, out)
+    say(f"STEP -> {out}  valid {info['valid']}  volume {info['volume']/1000:.1f} cm3 (mesh {d.volume/1000:.1f})  {os.path.getsize(out)/1e6:.1f} MB"
+        + (f"  BAD FACES {info['bad_faces']}" if info["bad_faces"] else ""))
+    if not a.no_zip:
+        with zipfile.ZipFile(out + ".zip", "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z: z.write(out, os.path.basename(out))
+        say(f"zip -> {out}.zip  {os.path.getsize(out + '.zip')/1e6:.1f} MB")
+    say("faceted solid: exact shape for clearance/interference checks, not feature-editable (send the envelope for that)")
+
+def cmd_envelope(a):
+    src = resolve(a.mesh); s = load(src)
+    if not s.is_watertight: raise SystemExit("envelope needs a closed solid: run  solid MESH  first")
+    holes = parse_holes(a.hole); zlo, zhi = s.bounds[:, 2]
+    name = a.name or os.path.basename(stem(src)) + "_envelope"; root = os.path.dirname(os.path.abspath(src))
+    spec = {"name": name, "label": f"{name}: simplified envelope from scan", "fn": 96, "plates": envelope_plates(s, a.band),
+            "holes": [{"label": f"measured hole {i+1}", "d": d, "z0": round(zlo - 3 if z0 is None else max(z0, zlo - 3), 3), "z1": round(zhi + 3 if z1 is None else min(z1, zhi + 3), 3), "at": [[x, y]]}
+                      for i, (x, y, d, z0, z1) in enumerate(holes)]}
+    sp = os.path.join(root, name + ".json"); json.dump(spec, open(sp, "w"), indent=1)
+    say(f"spec -> {sp}  ({len(spec['plates'])} outline bands of {a.band:g} mm, {len(holes)} holes)")
+    out = build(sp, stl=True, step=not a.no_step)
+    env = load(out["stl"]); scan = load(resolve(a.against)) if a.against else s
+    c = containment(env, scan, s)
+    say(f"envelope vs {'scan' if a.against else 'solid'}: {c['outside_pct']:.2f}% of its surface outside (median {c['outside_median']:.2f} mm, "
+        f"{c['outside_gt_0_5mm']} points > 0.5 mm); envelope stands off the solid by median {c['standoff_median']:.2f}  p90 {c['standoff_p90']:.2f}  max {c['standoff_max']:.1f} mm")
+    return out
+
+def cmd_bores(a):
+    src = resolve(a.mesh); m = load(src)
+    z = nums(a.z) if a.z else [m.bounds[1, 2] - 0.5, m.bounds[0, 2] + 0.5]
+    S = find_bores(m, z[0], z[1], a.step, a.rmin, a.rmax, near=np.array(nums(a.near)) if a.near else None)
+    json.dump(S, open(stem(src) + "_bores.json", "w"), indent=1)
+    if not any(t["strong"] for t in S): say("no well-supported round holes or bosses along Z (is Z the bore axis? align/rotate first)"); return
+    strong = [t for t in S if t["strong"]]
+    say(f"{len(strong)} well-supported round features (all {len(S)} in {os.path.basename(stem(src))}_bores.json):")
+    for i, t in enumerate(strong):
+        st = " then ".join(f"Ø{r['d']:.2f} z {r['z_top']:.1f}..{r['z_bot']:.1f}" for r in t["steps"]) or "-"
+        bo = ", ".join(f"Ø{r['d']:.1f} z {r['z_top']:.1f}..{r['z_bot']:.1f}" for r in t["rings"] if r["kind"] == "boss")
+        say(f"#{i+1} ({t['x']:8.2f},{t['y']:8.2f})  {t['kind']:4s} {st}" + (f"   boss {bo}" if bo else "") +
+            f"   lean {t['lean_deg']:.2f} deg" + ("" if t["normals_agree"] else "  [normals mixed: hole/boss unsure]"))
+    H = [t for t in strong if t["kind"] == "hole"]
+    if any(t["lean_deg"] > 1.0 for t in H): say("LEAN > 1 deg on a hole: check Z is the bore axis (align/rotate), or the hole is cast at an angle")
+    for i in range(min(len(H), 4)):
+        for j in range(i + 1, min(len(H), 4)):
+            say(f"  spacing #{strong.index(H[i])+1}-#{strong.index(H[j])+1}: {math.hypot(H[i]['x']-H[j]['x'], H[i]['y']-H[j]['y']):.2f} mm")
+    if len(H) >= 2:
+        A, B = H[0], H[1]; zt = A["steps"][0]["z_top"]; r = A["steps"][0]["d"]/2
+        c = m.triangles_center; dd = np.hypot(c[:, 0] - A["x"], c[:, 1] - A["y"])
+        up = (m.face_normals[:, 2] > 0.95) & (dd > r + 0.5) & (dd < r + 6) & (c[:, 2] > zt - 1) & (c[:, 2] < zt + 4)
+        zf = float(np.median(c[up, 2])) if up.sum() > 20 else zt
+        say(f"two-hole frame (origin on the face around hole #{strong.index(A)+1}, z={zf:.2f}): "
+            f"frame MESH [SOLID..] --a={A['x']:.3f},{A['y']:.3f} --b={B['x']:.3f},{B['y']:.3f} --z={zf:.2f}")
+    say("sizes are what the scanner saw: a tapped hole reads near its minor diameter - never assert a thread from a scan")
+
+def cmd_frame(a):
+    A = nums(a.a); B = nums(a.b); T = frame_two_holes(A[0], A[1], B[0], B[1], a.z)
+    for f in a.mesh:
+        src = resolve(f); m = load(src); m.apply_transform(T); out = stem(src) + "_frame.stl"; m.export(out)
+        json.dump({"T": T.tolist(), "a": A, "b": B, "z": a.z}, open(stem(src) + "_frame_xform.json", "w"), indent=1); say("->", out)
+    bj = stem(resolve(a.mesh[0])) + "_bores.json"
+    if os.path.exists(bj):
+        args = []
+        for t in json.load(open(bj)):
+            if not (t["strong"] and t["kind"] == "hole"): continue
+            x, y, _ = (T @ [t["x"], t["y"], 0, 1])[:3]
+            if min(math.hypot(x, y), math.hypot(x - math.hypot(B[0]-A[0], B[1]-A[1]), y)) > 0.5: continue   # only the two frame holes
+            st = sorted(t["steps"], key=lambda r: r["d"]); n = st[0]
+            args.append(f"--hole={x:.3f},{y:.3f},{n['d']:.2f}")
+            for w in st[1:]:
+                below = w["z_top"] < n["z_top"]; zm = ((n["z_bot"] + w["z_top"]) if below else (n["z_top"] + w["z_bot"]))/2 - a.z
+                args.append(f"--hole={x:.3f},{y:.3f},{w['d']:.2f},{-999 if below else zm:.2f},{zm if below else 999:.2f}")
+        if args: say("the two frame holes as measured, for solid/envelope (narrowest through the part, a wider step from the step to that end;"
+                     " other holes are in the _bores.json - add only those you have checked):\n  " + " ".join(args))
+    say(f"frame: origin = hole A at z={a.z:g}, +X toward hole B (now at x={math.hypot(B[0]-A[0], B[1]-A[1]):.3f}), Z unchanged; "
+        "give every file of the part (scan, solid) in one call so they line up in CAD")
+
 def scanlike(m, ang_deg, axis, offset, noise, seed=3, drop=None):
     ax = np.asarray(axis, float); ax /= np.linalg.norm(ax)
     Rm = trimesh.transformations.rotation_matrix(math.radians(ang_deg), ax)[:3, :3]
@@ -1004,12 +1387,79 @@ def selftest_point_cloud(d, res):
     except SystemExit as e: msg = str(e)
     res.append(("point-cloud PLY refused with a request for the meshed export", "POINT CLOUD, NOT A MESH" in msg and "_mesh.ply" in msg))
 
+def selftest_freeform(d, res):
+    """Casting-like part (bracket plate + body) with two stepped bolt holes, scanned badly: a big unseen side, one hole
+    wall only partly seen, the other with flipped normals; turned 25 deg and offset. bores -> frame -> solid -> meshstep -> envelope."""
+    import io, contextlib
+    need("manifold3d")
+    def box(ext, ctr): b = trimesh.creation.box(extents=ext); b.apply_translation(ctr); return b
+    def cyl(dd, z0, z1, x): c = trimesh.creation.cylinder(radius=dd/2, height=z1 - z0, sections=128); c.apply_translation([x, 0, (z0 + z1)/2]); return c
+    part = trimesh.boolean.union([box((130, 36, 20), (45, 0, -10)), box((50, 40, 80), (45, 25, 0))], engine="manifold")
+    part = trimesh.boolean.difference([part] + [cyl(8.4, -25, 5, x) for x in (0, 90)] + [cyl(11.0, -25, -12, x) for x in (0, 90)], engine="manifold")
+    true_vol = part.volume
+    sc = trimesh.Trimesh(*trimesh.remesh.subdivide_to_size(part.vertices, part.faces, 0.8))
+    c = sc.triangles_center; n = sc.face_normals
+    unseen = ((n[:, 2] > 0.9) & (c[:, 2] > 39.9)) | ((n[:, 2] < -0.9) & (c[:, 2] < -19.9) & (c[:, 0] > 40))
+    ra = np.hypot(c[:, 0], c[:, 1]); ang = np.degrees(np.arctan2(c[:, 1], c[:, 0]))
+    part_seen = (ra < 6) & (np.abs(n[:, 2]) < 0.3) & (ang > 100) & (ang < 260)
+    sc.update_faces(~(unseen | part_seen)); sc.remove_unreferenced_vertices()
+    c = sc.triangles_center; n = sc.face_normals
+    flip = (np.hypot(c[:, 0] - 90, c[:, 1]) < 6) & (np.abs(n[:, 2]) < 0.3)
+    F = sc.faces.copy(); F[flip] = F[flip][:, ::-1]
+    V = sc.vertices + np.random.default_rng(7).normal(0, 0.02, sc.vertices.shape)
+    sc = trimesh.Trimesh(V, F, process=False)
+    R = trimesh.transformations.rotation_matrix(math.radians(25), [0, 0, 1]); R[:3, 3] = [12, -7, 3]; sc.apply_transform(R)
+    fs = os.path.join(d, "casting.stl"); sc.export(fs)
+    exp = [(R @ [x, 0, 0, 1])[:2] for x in (0, 90)]
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf): main(["bores", fs, "--z=4,-23", "--step", "0.5"])
+    S = json.load(open(os.path.join(d, "casting_bores.json"))); H = [t for t in S if t["strong"] and t["kind"] == "hole"]
+    got = [min(H, key=lambda t: math.hypot(t["x"] - e[0], t["y"] - e[1])) for e in exp] if len(H) >= 2 else []
+    ok = len(got) == 2 and got[0] is not got[1] and all(math.hypot(t["x"] - e[0], t["y"] - e[1]) < 0.15 for t, e in zip(got, exp))
+    stp = [sorted(t["steps"], key=lambda r: r["d"]) for t in got] if ok else []
+    ok = ok and all(len(s) >= 2 and abs(s[0]["d"] - 8.4) < 0.15 and abs(s[1]["d"] - 11.0) < 0.15 and abs(s[0]["z_bot"] - (3 - 12)) < 1.0 for s in stp)
+    sp = math.hypot(got[0]["x"] - got[1]["x"], got[0]["y"] - got[1]["y"]) if ok else 0
+    res.append((f"bores: both stepped holes from partial / flipped arcs (Ø8.4 then Ø11, spacing {sp:.2f} of 90)", ok and abs(sp - 90) < 0.1))
+    if not ok: return
+    A, B = got
+    with contextlib.redirect_stdout(buf): main(["frame", fs, f"--a={A['x']},{A['y']}", f"--b={B['x']},{B['y']}", "--z=3"])
+    ff = os.path.join(d, "casting_frame.stl"); fm = load(ff)
+    hole_args = [a for a in buf.getvalue().split() if a.startswith("--hole=")]
+    hx = sorted(nums(h[7:])[0] for h in hole_args if abs(nums(h[7:])[2] - 8.4) < 0.2)
+    res.append(("frame: plate face at z=0, hole B on +X at the spacing; prints both holes with their counterbores",
+                abs(fm.bounds[1, 2] - 40) < 0.3 and abs(fm.bounds[0, 2] + 40) < 0.3 and len(hole_args) == 4
+                and len(hx) == 2 and abs(hx[0]) < 0.05 and abs(hx[1] - sp) < 0.05
+                and all(abs(nums(h[7:])[1]) < 0.05 for h in hole_args)))
+    with contextlib.redirect_stdout(buf): main(["solid", ff, "--pitch", "0.6"] + hole_args)
+    so = load(os.path.join(d, "casting_frame_solid.stl"))
+    clear = all(len(so.ray.intersects_location([[x + 3.6*math.cos(t), 3.6*math.sin(t), 70]], [[0, 0, -1]])[0]) == 0
+                for x in (0, sp) for t in np.radians(range(0, 360, 45)))
+    res.append((f"solid: closed despite a 50 mm unseen side, volume {so.volume/true_vol*100:.1f}% of true, holes clear",
+                so.is_watertight and 0.97 < so.volume/true_vol < 1.08 and clear and "CLOSED BY INFERENCE" in buf.getvalue()))
+    import importlib.util
+    if importlib.util.find_spec("cadquery") is not None:
+        with contextlib.redirect_stdout(buf): main(["meshstep", os.path.join(d, "casting_frame_solid.stl"), "--faces", "8000"])
+        txt = buf.getvalue(); vm = [l for l in txt.splitlines() if l.startswith("STEP ->")]
+        vol = float(vm[-1].split("volume ")[1].split()[0])*1000 if vm else 0
+        res.append((f"meshstep: valid faceted STEP solid, volume {vol/so.volume*100:.1f}% of the solid",
+                    bool(vm) and "valid True" in vm[-1] and abs(vol/so.volume - 1) < 0.015 and os.path.exists(os.path.join(d, "casting_frame_solid.step.zip"))))
+    with contextlib.redirect_stdout(buf): out = cmd_envelope(argparse.Namespace(mesh=os.path.join(d, "casting_frame_solid.stl"), band=5.0, hole=hole_args and [h[7:] for h in hole_args],
+                                                                             name="casting_env", against=ff, no_step=importlib.util.find_spec("cadquery") is None))
+    env = load(out["stl"]) if out.get("stl") else None
+    line = [l for l in buf.getvalue().splitlines() if l.startswith("envelope vs")]
+    pct = float(line[-1].split(": ")[1].split("%")[0]) if line else 100
+    stepok = out.get("step_info", {"valid": True, "solids": 1})
+    res.append((f"envelope: watertight build with the measured holes, {pct:.2f}% of the scan outside it",
+                env is not None and env.is_watertight and pct < 3 and stepok["valid"] and stepok["solids"] == 1
+                and open(out["scad"]).read().count("measured hole") == 4))
+
 def selftest():
     import tempfile
     d = tempfile.mkdtemp(); res = []
     selftest_point_cloud(d, res)
     selftest_turned(d, res)
     selftest_face(d, res)
+    selftest_freeform(d, res)
     ok = bool(res) and all(r[1] for r in res)
     for name, r in res: say(("  ok   " if r else "  FAIL ") + name)
     say("selftest: " + ("PASS" if ok else f"FAIL (outputs in {d})"))
@@ -1036,6 +1486,14 @@ def main(argv=None):
     p = sp.add_parser("build"); p.add_argument("spec"); p.add_argument("--no-step", action="store_true"); p.add_argument("--no-stl", action="store_true")
     p = sp.add_parser("deviation"); p.add_argument("scan"); p.add_argument("model"); p.add_argument("--bands"); p.add_argument("--exclude-z", action="append")
     p.add_argument("--n", type=int, default=150000); p.add_argument("--tol", type=float, default=0.6)
+    p = sp.add_parser("solid"); p.add_argument("mesh"); p.add_argument("--pitch", type=float, default=0.7); p.add_argument("--thr", type=float, default=0.35)
+    p.add_argument("--hole", action="append", metavar="X,Y,D[,Z0,Z1]"); p.add_argument("--out")
+    p = sp.add_parser("meshstep"); p.add_argument("mesh"); p.add_argument("--faces", type=int, default=25000); p.add_argument("--no-zip", action="store_true"); p.add_argument("--out")
+    p = sp.add_parser("envelope"); p.add_argument("mesh"); p.add_argument("--band", type=float, default=6.0); p.add_argument("--hole", action="append", metavar="X,Y,D[,Z0,Z1]")
+    p.add_argument("--name"); p.add_argument("--against", metavar="SCAN"); p.add_argument("--no-step", action="store_true")
+    p = sp.add_parser("bores"); p.add_argument("mesh"); p.add_argument("--z", metavar="ZTOP,ZBOT"); p.add_argument("--step", type=float, default=1.0)
+    p.add_argument("--rmin", type=float, default=1.5); p.add_argument("--rmax", type=float, default=15.0); p.add_argument("--near", metavar="X,Y")
+    p = sp.add_parser("frame"); p.add_argument("mesh", nargs="+"); p.add_argument("--a", required=True); p.add_argument("--b", required=True); p.add_argument("--z", type=float, default=0.0)
     a = ap.parse_args(argv); globals()["cmd_" + a.cmd](a)
 
 if __name__ == "__main__": main()

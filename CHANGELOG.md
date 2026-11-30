@@ -1,5 +1,42 @@
 # Changelog
 
+## 2.7.0 - unreleased
+
+From turning a MIRACO scan of a brake caliper into STEP files for a CAD assembly:
+
+- **Freeform parts into CAD.** Castings that don't rebuild from planes and
+  cylinders now get reference STEPs, in one frame: an exact-shape faceted solid
+  for clearance checks and a light envelope with the measured holes as true
+  cylinders, for designing a bracket against.
+- **`scan2cad.py solid`** closes an open scan into a solid with a generalised
+  winding number. Voxel closing left the caliper a hollow 50 cm³ skin because
+  of its large unscanned areas; this gives the real 592 cm³ within 0.11 mm of
+  the scan, and reports the gaps it closed by inference. `--hole` cuts the
+  measured holes back in, since a scanner barely sees inside them.
+- **`scan2cad.py meshstep`** writes a valid faceted STEP solid from a closed
+  mesh (shared edges, then OCC shape repair; OCC's own STL reader gave no
+  solid), decimated with MeshFix repair, plus a zip. It warns about size: about
+  2.5 KB per triangle.
+- **`scan2cad.py envelope`** slices a solid into outline bands, builds them with
+  the measured holes, and reports how much of the scan pokes outside and how far
+  the envelope stands off the part.
+- **`scan2cad.py bores`** finds round holes and bosses at any height from the
+  partial arcs a scanner sees inside holes, where `circles` needs whole loops:
+  diameter steps (counterbores), boss diameters, lean and spacings. It works
+  when hole-wall normals point the wrong way. On the caliper it read both bolt
+  holes as Ø8.4 then Ø11.1–11.2, 90.33 mm apart (90.35 by hand).
+- **`scan2cad.py frame`** sets the frame on two bolt holes (origin on one at its
+  boss face, +X toward the other) for any number of files, and prints the
+  measured holes ready to pass to `solid` and `envelope`.
+- **SKILL.md:** the freeform route; Ø8.4 flagged as ambiguous (M8 clearance or
+  M10 tapped as a scanner sees it); ask for a calipered spacing when a part has
+  no standard feature to check the scale.
+- **Memory:** measuring against full-size scans now uses decimated copies and the
+  winding number; `trimesh.contains()` on a million-face mesh used over 6 GB.
+- Self-test: a badly scanned synthetic casting (a large unseen side, one hole
+  wall half missing, one with flipped normals, turned and offset) through
+  bores, frame, solid, meshstep and envelope.
+
 ## 2.6.1 - 2026-11-30
 
 - **Point-cloud scans are caught.** A PLY with points but no faces, such as
