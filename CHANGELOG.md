@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.8.1 - unreleased
+
+- **Poses in every variant:** with more than one variant, the travel poses now
+  move the parts of every variant, not only the first.
+- **README:** screenshots of the viewer on the knob example and a short guide to
+  reviewing with it.
+
 ## 2.8.0 - 2026-12-04
 
 From reviewing a 76-part crosskart on a phone by marking the model instead of
