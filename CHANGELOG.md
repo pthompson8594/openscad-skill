@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.8.1 - unreleased
+## 2.8.1 - 2026-12-04
 
 - **Poses in every variant:** with more than one variant, the travel poses now
   move the parts of every variant, not only the first.
