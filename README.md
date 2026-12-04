@@ -74,7 +74,7 @@ use it installs a few packages, which are listed in
 
 ## Licence
 
-Created by [pthompson8594](https://github.com/pthompson8594).
+Created by Patrick Thompson ([pthompson8594](https://github.com/pthompson8594)).
 
 MIT: use, change and share it freely, including commercially. Copies and
 substantial portions must keep the copyright notice and licence text in
