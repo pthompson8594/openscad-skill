@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.8.3 - unreleased
+
+- **Licence is now MIT** (was MIT No Attribution). Copies and substantial
+  portions must keep the copyright notice. Releases up to 2.8.2 stay under
+  MIT-0. The released `openscad.skill` now carries the `LICENSE` file.
+
 ## 2.8.2 - 2026-12-04
 
 - **Shorter README:** a front page with highlights, install and a documentation

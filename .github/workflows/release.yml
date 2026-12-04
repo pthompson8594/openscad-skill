@@ -78,6 +78,7 @@ jobs:
           git push origin HEAD:main
       - name: Build the skill file and notes
         run: |
+          cp LICENSE openscad/LICENSE
           zip -qr openscad.skill openscad -x '*/__pycache__/*'
           awk -v v="${{ steps.v.outputs.version }}" '
             $0 ~ "^## " v "( |$)" {on=1; next}

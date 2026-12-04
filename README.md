@@ -74,8 +74,12 @@ use it installs a few packages, which are listed in
 
 ## Licence
 
-MIT No Attribution (MIT-0): use, change and share it freely, with no need to
-credit anyone. See `LICENSE`.
+Created by [pthompson8594](https://github.com/pthompson8594).
+
+MIT: use, change and share it freely, including commercially. Copies and
+substantial portions must keep the copyright notice and licence text in
+`LICENSE`. Versions up to 2.8.2 were released under MIT No Attribution (MIT-0),
+and copies of those stay under it.
 
 The fast engine (`openscad-wasm-prebuilt`, a WebAssembly build of OpenSCAD,
 GPL-2.0) and the other packages the skill installs are not part of this
