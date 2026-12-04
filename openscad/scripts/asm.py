@@ -18,12 +18,13 @@ its CSG tree), prints one line per part that changed, then runs the asked checks
   --cut            flat sheets -> <model>_cut/*.dxf + cutlist.csv
   --step           flat sheets -> <model>_step/*.step (true solids, re-imported and checked)
   --bundle         zip model + print + cut + step + viewer as <model>_<rev>.zip
-  --html [--title T]    interactive viewer -> <model>.html
+  --html [--title T]    markup viewer, model inside -> <model>.html (send it; marks stay on screen)
+  --review         markup viewer as a folder to publish -> <model>_review/ (marks save to the page; Claude reads them)
   --selftest       planted faults; every check must catch its fault
 Table rows: ["id","Label","note",[ex,ey,ez],"#colour","group=G","print=x180","plate=P","mat=PETG"]
 (only id is required).
 """
-import argparse, base64, hashlib, itertools, json, math, os, re, struct, subprocess, sys, zipfile
+import argparse, base64, hashlib, itertools, json, math, os, re, shutil, struct, subprocess, sys, zipfile
 from concurrent.futures import ThreadPoolExecutor
 
 sys.dont_write_bytecode = True
@@ -31,7 +32,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 OSCAD = os.path.join(HERE, "oscad.sh")
 
 
-PINS = {"matplotlib": "matplotlib>=3.6,<4", "ezdxf": "ezdxf>=1.1,<2", "numpy": "numpy>=1.24,<3", "manifold3d": "manifold3d>=3.0,<4", "scipy": "scipy>=1.10,<2", "pillow": "pillow>=10.1,<13", "cadquery": "cadquery>=2.4,<3"}
+PINS = {"meshoptimizer": "meshoptimizer>=0.24,<2", "matplotlib": "matplotlib>=3.6,<4", "ezdxf": "ezdxf>=1.1,<2", "numpy": "numpy>=1.24,<3", "manifold3d": "manifold3d>=3.0,<4", "scipy": "scipy>=1.10,<2", "pillow": "pillow>=10.1,<13", "cadquery": "cadquery>=2.4,<3"}
 
 
 def need(mod, pipname=None):
@@ -2099,6 +2100,31 @@ pick("l") translate([20,0,4.02]) cube([5,5,1]);
         main([f4, "--html"])
     page = open(os.path.join(d, "atk.html")).read()
     res.append(("viewer: a label cannot close the script tag; a bad colour is dropped", "</script><script>document" not in page and "\\u003c/script\\u003e" in page and "url(//e)" not in page))
+    # markup viewer: pack + poses from travel rows, readable by its own Node tool; scale is part of a part's hash
+    import review as RV
+    with contextlib.redirect_stdout(io.StringIO()):
+        main([f3, "--review"])
+    rd = os.path.splitext(f3)[0] + "_review"
+    ok_r, nf, dec_ok = os.path.isfile(os.path.join(rd, "index.html")), 0, None
+    try:
+        mf = json.load(open(os.path.join(rd, "manifest.json")))
+        nf = json.load(open(os.path.join(rd, mf["poses"])))["nf"] if mf.get("poses") else 0
+        moving = [p["id"] for p in mf["parts"] if p.get("bodies")]
+    except Exception:
+        mf, moving = {"parts": []}, []
+    res.append(("review: folder written with a pose per travel extreme and the moving parts on their tracks", ok_r and nf > 8 and len(moving) >= 1))
+    node = __import__("shutil").which("node")
+    if node and mf["parts"]:
+        r = subprocess.run([node, os.path.join(rd, "tools", "decode_pack.mjs"), rd, os.path.join(d, "rv_stl")], capture_output=True, text=True, timeout=120)
+        tri_ok = all(os.path.isfile(os.path.join(d, "rv_stl", p["id"] + ".stl")) and
+                     struct.unpack("<I", open(os.path.join(d, "rv_stl", p["id"] + ".stl"), "rb").read()[80:84])[0] == p["ni"] // 3 for p in mf["parts"])
+        res.append(("review: the pack's own decoder rebuilds every part with its triangle count", r.returncode == 0 and tri_ok))
+    a1 = np.array([[[0, 0, 0], [10, 0, 0], [0, 10, 0]], [[0, 0, 0], [0, 10, 0], [0, 0, 10]]], float)
+    b1, f1 = RV.encode(a1)
+    b2, f2 = RV.encode(a1 * 1.5)
+    res.append(("review: a part scaled up gets a new hash (no stale cache, compare sees it)", RV.part_file(b1, "p", f1)[1] != RV.part_file(b2, "p", f2)[1]))
+    qv, qf, qlo, qsc = RV.weld(a1)
+    res.append(("review: 16-bit quantizing keeps vertices within 0.001 of a part's size", float(np.abs(qlo + qv[:, :3] * qsc - np.unique(a1.reshape(-1, 3), axis=0)).max()) < 10 * 1e-3))
     sd = os.path.join(d, "sec")
     os.makedirs(sd)
     open(os.path.join(sd, "keep.txt"), "w").write("mine")
@@ -2288,6 +2314,7 @@ def main(argv=None):
     ap.add_argument("--holes", nargs="?", const=1.0, type=float, default=None)
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--html", action="store_true")
+    ap.add_argument("--review", action="store_true", help="markup viewer as a folder to publish as an artifact")
     ap.add_argument("--clash", action="store_true")
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--clear", type=float, default=0)
@@ -2317,7 +2344,7 @@ def main(argv=None):
         sys.exit("asm.py: no OpenSCAD found - run scripts/setup.sh")
     if a.against and os.path.abspath(a.against) == os.path.abspath(a.scad):
         sys.exit("asm.py: --against needs an earlier version of the model, not the model itself")
-    if a.only and (a.prnt or a.html or a.bundle or a.cut or a.step or a.drawings is not None):
+    if a.only and (a.prnt or a.html or a.review or a.bundle or a.cut or a.step or a.drawings is not None):
         sys.exit("asm.py: --only checks a subset; --print/--html/--bundle/--cut/--step/--drawings need every part - run them without --only")
     sys.path.insert(0, HERE)
     import section as S
@@ -2337,7 +2364,7 @@ def main(argv=None):
         want = a.variant.split(",")
         vs = [v for v in vs if str(v) in want] or sys.exit("asm.py: no such variant (have %s)" % t0.get("variants"))
     rev = hash_files(deps(a.scad))[:7]
-    sets = []
+    sets, travel_by = [], {}
     for v in vs:
         defs = [("variant", v)] if v is not None else []
         PFX[0] = "[%s] " % v if v is not None else ""
@@ -2396,11 +2423,36 @@ def main(argv=None):
         if a.bom or a.bundle:
             bom(parts, inside(base + sub.replace(os.sep, "_") + "_bom.csv", os.path.dirname(os.path.abspath(a.scad))))
         sets.append((v, parts))
+        if poses:
+            travel_by[v] = poses
     PFX[0] = ""
     if a.log:
         write_log(a.scad, a.log, rev, a.against)
-    if a.html or a.bundle:
-        html(sets, base + ".html", a.title or os.path.basename(base), rev)
+    if a.html or a.bundle or a.review:
+        prev = None
+        if a.against:
+            ob = os.path.splitext(os.path.abspath(a.against))[0]
+            sub0 = "" if vs[0] is None else os.sep + safe(str(vs[0]))
+            od = ob + "_parts" + sub0
+            if os.path.isdir(od):
+                prev = {"rev": os.path.basename(ob), "parts": {}}
+                for p in sets[0][1] if sets else []:
+                    f = os.path.join(od, p["id"] + ".stl")
+                    if p.get("tri") is not None and os.path.isfile(f) and not os.path.islink(f):
+                        prev["parts"][(str(vs[0]) + "~" if len(sets) > 1 else "") + p["id"]] = read_stl(f)
+        try:
+            try:
+                need("meshoptimizer")
+            except Exception:
+                pass   # review.py falls back to plain 16-bit parts
+            import review
+            review.build(sets, base, a.title or os.path.basename(base), rev, travel_by, prev, single=bool(a.html or a.bundle), folder=bool(a.review),
+                         meta=META, pose_list=pose_list, colours=colours)
+        except SystemExit:
+            raise
+        except Exception as e:
+            say("review viewer failed (%s: %s) - writing the plain viewer instead" % (type(e).__name__, e))
+            html(sets, base + ".html", a.title or os.path.basename(base), rev)
     if a.bundle:
         z = "%s_%s.zip" % (base, rev)
         root = os.path.dirname(os.path.abspath(a.scad))

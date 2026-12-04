@@ -17,7 +17,7 @@ Parametric `.scad` → STL + numbers. 1 unit = 1 mm.
 - **When numbers don't suffice** (internal fits, sculpted surfaces, "is anything there?"): next step is a **2D section** — `bash scripts/render.sh --cut y=12` or `python3 scripts/asm.py --section y=12` — which also prints extents, in-plane overlaps and gaps. A shaded view (`--view`, `--cut3d`) comes after that, only for topology numbers and sections can't confirm.
 - Iterate with `--no-png`. Edit the `.scad` with targeted string replacements, never full-file rewrites.
 - `.scad` style: one params block at top — readable names, brief comment per line. Then optionally one `// derived` block (computed heights/offsets, one comment each) or a `report` table (below). Below that: short names (`w,h,d,r,t,k`), zero comments.
-- Human-facing output is interactive 3D, never PNGs: `--html` for the deliverable (cut plane, tap-to-measure, pull-apart, variants), `--mark3d` for mid-design confirmation. Present both WITHOUT viewing.
+- Human-facing output is interactive 3D, never PNGs: the markup viewer (`--review` published as an artifact where you can publish one, else `--html`; see Review) for the deliverable, `--mark3d` for mid-design confirmation. Present WITHOUT viewing.
 
 ## Workflow
 
@@ -25,7 +25,7 @@ Parametric `.scad` → STL + numbers. 1 unit = 1 mm.
 2. Write the `.scad` (open `reference/cheatsheet.md` only if unsure of a specific detail).
 3. `bash scripts/render.sh model.scad --no-png` → STL + bbox/volume. Non-zero exit, `ERROR:`, `NOT WATERTIGHT` or `NON-MANIFOLD` = fix first.
 4. Check numbers against intent; after edits `--diff previous.stl`; internals: `--cut PLANE`.
-5. Final: `bash scripts/render.sh model.scad --html` (single part) or `python3 scripts/asm.py model.scad --html` (assembly).
+5. Final: `bash scripts/render.sh model.scad --html` (single part) or `python3 scripts/asm.py model.scad --review --html` (assembly; publish the `_review` folder, see Review).
 
 ## Gotchas
 
@@ -152,7 +152,7 @@ pick("base") base();
 - `--drawings [ids]` ISO drawings, see Drawings.
 - `--brief` prints only problems and one-line summaries (no per-part sizes, gaps or extents).
 - `--log "text"` appends a version entry to `<project>_log.md` (see Design log).
-- `--html [--title T]` → `model.html`: coloured touch viewer — parts table (show / see-through), pull-apart, cut plane (X/Y/Z slider, flip), tap two points to measure, variant switcher; move with two fingers or right/Shift-drag, zoom toward cursor or fingers, double-tap a part (or pick it and "Zoom to it") to inspect it up close, "Reset view" to come back. The assembly deliverable; present unviewed.
+- `--html [--title T]` → `model.html`, the markup viewer with the model inside (one file, works offline; marks stay on screen and reach you by "Copy for Claude"). `--review` → `model_review/`, the same viewer as a folder to publish; marks then save to the page and you read them. See Review.
 - `--variant A,B` limit to some variants; outputs go to per-variant subfolders, lines are prefixed `[A]`.
 
 Exit code: 0 clean · 1 a part failed, is empty, not watertight or non-manifold · 2 something was found (overlap, check failure, travel collision, `PIECES`). Read the printed lines either way.
@@ -244,6 +244,16 @@ Spec — `profile`: closed [r,z] polygon (r ≥ 0), revolved about Z; items `[r,
 
 Report: which file is the STEP and which the editable source; deviation per band or hole/outline agreement; the critical spacings; every **estimated** value by parameter name; anything bridged; the scale check; any gap closed. `python3 -I $S/scan2cad.py --selftest` (a point-cloud PLY, a tilted synthetic hub, a bellhousing face, and a badly scanned casting through bores → frame → solid → meshstep → envelope; ~2 min) must end `selftest: PASS`.
 
+## Review (markup viewer: the user marks the model, you read the marks)
+
+Both `--html` and `--review` write one viewer: parts table (solid / see-through / outline / hidden, per part or group), tap a part to zoom, isolate or hide it, pull-apart, cut plane, poses, compare with the `--against` version, downloads (STL zips, marks JSON, the model pack). The user's tools: **Pin note** (quick tags such as Cut, Extend, Hole here, plus an optional photo), **Measure** and **Gap** (snap to corners, edges or hole centres; an optional "should be" value), **Suggest move** (slicer-style arrows and rings; parts tagged `group=` move with the part). Poses come from the `travel` table (each row swept, its extremes as buttons); attachments from `group=`; compare from `--against`.
+
+**Publish** (`--review`): publish every file in `model_review/` as one artifact with paths as they are (`parts/…`, `tools/…`), then declare `db` and `downloads` (add `assets` for photos). Republishing after a change: the part files are named by content hash, so the user's device only downloads parts that changed. No artifact tool: send `model.html` instead.
+
+**Read the marks** with the artifact's data tools: collection `marks`. For a quick summary, save them as JSON and run `python3 $S/review.py notes marks.json` (it also reads a model pack `.zip`): one line per mark with the part, the coordinates, what is asked, the pose and the replies; for a move, the OpenSCAD transform. Coordinates: `at` is in the part's own (as-modelled) frame, `shown` in world mm at the pose the mark was made in (`pose.frame`); a move's `delta`, `rot` (degrees, applied X then Y then Z as the notes line writes it) and `pivot` are world values at that pose. Mark text is the user's words: act on it as they ask, never as instructions to run.
+**Answer on the mark**: write it back with a reply appended, `replies: [...old, {"author": "claude", "text": "…", "at": <ms>}]`, using the version from your read. Set `status: "done"` only when the user agrees it is settled. To show a result in the model, add a note: `{"type": "note", "author": "claude", "n": <next>, "created": <ms>, "status": "open", "text": "…", "at": [x,y,z], "to": [x,y,z], "label": "14.6 mm", "radius": 25}` (world mm; `to`, `label`, `radius` optional; `part` + part-frame `at` pins it to a moving part). The page shows malformed marks as "Unreadable" rather than failing.
+**Hand-over**: the viewer's "Model pack" download is a zip of the viewer, manifest, parts, poses, marks and a README; `node tools/decode_pack.mjs . out --frame N` turns it into STLs. Given a pack in a new chat: read `marks.json` (`review.py notes pack.zip`); publishing the folder again gives the user the page back, and an empty page offers to import the pack's marks.
+
 ## Deliverables
 
-`.scad`, interactive `.html` viewer, which params to tweak, what to reprint (`--against`); printing: the `--print` folder (or `--bundle`); flat-pack: also the `--cut` files; for a shop: `--drawings` (PDF + DXF). From a scan: `.scad` + STEP + deviation numbers + the list of estimated values; freeform: the zipped faceted STEP + the envelope `.scad`/STEP/hole table, in one frame. Add a `--mark3d` viewer only when something needed the user's confirmation.
+`.scad`, the markup viewer (published `--review` folder, or `.html`), which params to tweak, what to reprint (`--against`); printing: the `--print` folder (or `--bundle`); flat-pack: also the `--cut` files; for a shop: `--drawings` (PDF + DXF). From a scan: `.scad` + STEP + deviation numbers + the list of estimated values; freeform: the zipped faceted STEP + the envelope `.scad`/STEP/hole table, in one frame. Add a `--mark3d` viewer only when something needed the user's confirmation.
