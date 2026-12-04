@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.8.2 - unreleased
+## 2.8.2 - 2026-12-04
 
 - **Shorter README:** a front page with highlights, install and a documentation
   table. The full text moved into `docs/` (quickstart, using, features, FAQ,
