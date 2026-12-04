@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.8.2 - unreleased
+
+- **Shorter README:** a front page with highlights, install and a documentation
+  table. The full text moved into `docs/` (quickstart, using, features, FAQ,
+  limits, security, releasing), unchanged apart from links.
+
 ## 2.8.1 - 2026-12-04
 
 - **Poses in every variant:** with more than one variant, the travel poses now
