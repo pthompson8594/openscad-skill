@@ -44,6 +44,10 @@ screenshots:
   while a mark is half made; the page only redraws when something changes; zips
   are built without freezing it; on a phone the note opens as a bottom sheet with
   Save in view.
+- **Poses in every variant:** with more than one variant, the travel poses now
+  move the parts of every variant, not only the first.
+- **README:** screenshots of the viewer on the knob example and a short guide to
+  reviewing with it.
 - **Self-test** checks the pack: poses from travel rows, every part rebuilt by
   the pack's own decoder, and a new hash for a scaled part.
 
