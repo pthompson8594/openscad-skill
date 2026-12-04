@@ -134,7 +134,7 @@ def build(sets, base, title, rev, travel_by_variant=None, previous=None, single=
     """sets = [(variant, parts)] as asm.py has them (each part: id,label,note,hw,color,ex,group,tri,st,qty).
     Writes <base>.html (single) and/or <base>_review/ (folder). Returns the paths written."""
     man = {"format": "meshopt-1", "rev": re.sub(r"[^0-9a-f]", "", rev or ""), "title": title, "units": "mm", "axes": "Z up", "parts": [], "variants": []}
-    files, mats_all, pose_meta = {}, None, None
+    files, mats_all, pose_meta, body_of = {}, None, None, {}
     multi = len(sets) > 1
     for vname, parts in sets:
         ok = [p for p in parts if p.get("tri") is not None]
@@ -146,12 +146,10 @@ def build(sets, base, title, rev, travel_by_variant=None, previous=None, single=
         allp = np.concatenate([p["tri"].reshape(-1, 3) for p in ok])
         c = (allp.min(0) + allp.max(0)) / 2
         cols = colours(parts)
-        body_of = {}
         if travel_by_variant and not pose_meta and travel_by_variant.get(vname):
             r = build_poses(ok, travel_by_variant[vname], meta or {}, pose_list)
             if r[0]:
-                pose_meta, body_of, mats_all = r
-                pose_meta["variant"] = vtag
+                pose_meta, body_of, mats_all = r   # variants share part ids and travel rows: one set of tracks for all
         first_in_group = {}
         for p in ok:
             pid = (vtag + "~" if multi else "") + p["id"]
@@ -170,7 +168,7 @@ def build(sets, base, title, rev, travel_by_variant=None, previous=None, single=
                     first_in_group[grp] = pid
             entry = {"id": pid, "label": p["label"], "note": (p["note"] + ", " if p["note"] else "") + dims + (", make %d" % p["qty"] if p.get("qty", 1) > 1 else ""),
                      "color": cols[p["id"]], "group": ("Bought parts" if p["hw"] else "Made parts") if not multi else vtag, "hw": bool(p["hw"]),
-                     "variant": vtag, "bodies": list(body_of.get(p["id"], [])) if (pose_meta and pose_meta.get("variant") == vtag) else [],
+                     "variant": vtag, "bodies": list(body_of.get(p["id"], [])) if pose_meta else [],
                      "attached_to": att, "ex": p["ex"] if p["ex"] is not None else ((pc - c) * 0.9).round(1).tolist(),
                      "file": fn, "hash": h, "bytes": len(txt)}
             entry.update(fld)

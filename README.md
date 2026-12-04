@@ -127,6 +127,8 @@ or design a part that bolts to a scanned one.
   marks are copied to the chat. Models travel as compact meshopt files named by
   content, so a phone downloads a 76-part, 800,000-triangle assembly as about
   2.5 MB once, and only changed parts after that.
+
+  ![The markup viewer on the joystick knob example: a pinned note, a measurement, a gap under its target and a note from Claude with a reply](docs/images/viewer-marks.png)
 - **Smooth blends:** `lib/loft.scad` builds a revolved solid whose profile can
   change with angle. Use it for grips and thumb dishes that fade in without a
   crease.
@@ -292,6 +294,38 @@ python3 openscad/scripts/asm.py --selftest
 Run the scripts through `bash` or `python3` as shown. When a skill is uploaded
 to Claude, its files lose the executable bit, so `./scripts/setup.sh` gives
 "Permission denied".
+
+### Reviewing in the markup viewer
+
+Ask for a review page ("publish the knob for review", or add `--review` to the
+command). The pictures below are the `examples/knob.scad` joystick knob, built
+with `--against` an older version so Compare has something to show.
+
+Pick a tool, tap the model, type what you want and save. Each mark gets a
+number, and Claude reads them all on its next turn, answers on each one and
+changes the model. Its own notes appear in blue, with a line, a highlighted
+area and a label where it found something, such as the 0.40 mm clearance the
+`travel` check reported here.
+
+| Suggest a move | Compare with the last version |
+|---|---|
+| ![Suggest move on the knob: slicer-style arrows on the model and exact X, Y, Z and rotation boxes in the side panel](docs/images/viewer-move.png) | ![The knob tilted to a travel pose, with the previous version in orange where it differs](docs/images/viewer-compare.png) |
+| Drag an arrow or ring, or type exact values. Parts attached to it, here the grip ring and stalk, come along. Claude gets the move as a `translate` and `rotate` it can paste. | The poses from the `travel` table play on a slider or jump from buttons. Compare overlays the previous revision in orange and lists the parts that changed. |
+
+<img src="docs/images/viewer-phone.png" alt="The viewer on a phone: a pinned note on the knob in a bottom sheet with quick tags and a text box" width="300" align="right">
+
+On a phone the note opens as a bottom sheet so the model stays in view, tags are
+one tap, and the toolbar scrolls sideways. The `Parts` list sets each part
+solid, see-through, outline only or hidden, the cut slider slices the model,
+and `Download` gives STLs, your marks as JSON or a model pack that a new chat
+can load.
+
+Published as a Claude artifact, marks save to the page and survive reloads, so
+you can mark up on a phone and pick the conversation up on a computer. As a
+single HTML file it needs no connection at all, and `Copy for Claude` puts the
+marks on the clipboard to paste into the chat.
+
+<br clear="right">
 
 ### Building around real hardware
 
