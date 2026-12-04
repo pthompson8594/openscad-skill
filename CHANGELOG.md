@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.8.0 - unreleased
+## 2.8.0 - 2026-12-04
 
 From reviewing a 76-part crosskart on a phone by marking the model instead of
 screenshots:
