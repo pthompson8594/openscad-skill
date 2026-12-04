@@ -6,6 +6,8 @@ __pycache__/
 *.stl
 *.html
 !openscad/scripts/view3d.html
+!openscad/scripts/review_viewer.html
+*_review/
 *.skill
 *_print/
 *_section_*.png

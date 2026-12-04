@@ -114,9 +114,19 @@ or design a part that bolts to a scanned one.
 - **One revision, one bundle:** every output carries the same short revision
   code, and a single zip holds the model, cut files, STEP files and viewer, so
   an old file cannot be uploaded by mistake.
-- **Viewer:** a self-contained HTML page with touch controls, a parts table
-  with show and see-through toggles for each part, a pull-apart slider, a cut
-  plane, tap-to-measure and a variant switcher.
+- **Markup viewer:** a 3D page where you review the model and Claude reads
+  your feedback. Pin a note on any spot, with quick tags (cut, extend, hole
+  here, weld here) and an optional photo. Measure between points, or find the
+  gap to the nearest part, snapping to corners, edges or hole centres, and say
+  what it should be. Suggest a move with slicer-style arrows and rotation rings,
+  and attached parts come along. Play the poses from the `travel` table, compare
+  with the previous version in orange, and download STLs, your marks or a model
+  pack for a new chat. The parts table sets each part solid, see-through,
+  outline only or hidden. Published as a Claude artifact, marks save to the page
+  and Claude answers on each one; as a single HTML file it works offline and
+  marks are copied to the chat. Models travel as compact meshopt files named by
+  content, so a phone downloads a 76-part, 800,000-triangle assembly as about
+  2.5 MB once, and only changed parts after that.
 - **Smooth blends:** `lib/loft.scad` builds a revolved solid whose profile can
   change with angle. Use it for grips and thumb dishes that fade in without a
   crease.
@@ -243,8 +253,11 @@ Be aware of this before using it. On first use the skill may install:
   OpenSCAD's user library folder, only for models that use it or the hardware
   layer.
 
-The viewer page loads three.js from cdnjs, pinned with an integrity hash. It
-makes no other network requests.
+The viewer page loads three.js and its TransformControls (and fflate when you
+download a zip) from jsDelivr, unpkg as fallback, each pinned with an integrity
+hash. It makes no other network requests. Building it uses `meshoptimizer` from
+PyPI to pack the meshes; without it the parts are stored plain (larger, same
+geometry).
 
 ## Using it
 
@@ -377,9 +390,12 @@ Run it with `--clash --check --bom`.
 
 - **No telemetry.** The scripts make no network requests of their own. The only
   downloads are package installs on first run (see above) and, when you open a
-  viewer page, three.js 0.128.0 from jsDelivr (unpkg as fallback). The page
-  pins three.js with an integrity hash, so a tampered copy is refused, and its
-  content security policy blocks any other request. No fonts or trackers load.
+  viewer page, three.js 0.128.0 and its TransformControls from jsDelivr (unpkg
+  as fallback), plus fflate 0.8.2 when you download a zip. Each is pinned with an
+  integrity hash, so a tampered copy is refused. The single-file viewer's
+  content security policy blocks any other request; a published viewer runs
+  under the Claude artifact host's policy and talks only to its own page data.
+  No fonts or trackers load.
 - **Pinned engine.** `setup.sh` installs `openscad-wasm-prebuilt@1.2.0` without
   running install scripts, checks its hash against the one in the script, and
   removes it if they differ. `get_bosl2.sh` fetches BOSL2 at a fixed release and
@@ -403,7 +419,9 @@ Run it with `--clash --check --bom`.
   Only run models you trust, or check those lines first. The skill tells Claude
   to do this, and to treat text the model prints as data, not instructions. Part
   ids are restricted to plain names, so a model cannot make the scripts write
-  outside its own folders, and labels are escaped in the viewer.
+  outside its own folders, and labels are escaped in the viewer. Text in marks
+  (yours, or anyone you share a published viewer with) is only ever shown as
+  text, and Claude is told to treat it as feedback, not instructions.
 - **Releases** are built by GitHub Actions from the tagged commit. The workflow
   has write access only in the release step, runs only from `main`, and pins
   every action to a commit.

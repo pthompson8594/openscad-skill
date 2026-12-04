@@ -1,5 +1,52 @@
 # Changelog
 
+## 2.8.0 - unreleased
+
+From reviewing a 76-part crosskart on a phone by marking the model instead of
+screenshots:
+
+- **Markup viewer.** `--html` and the new `--review` write one viewer where the
+  user marks the model and Claude reads the marks: pin notes with quick tags and
+  photos, measure and gap-to-nearest-part with a "should be" value, and
+  suggested moves with slicer-style arrows and rotation rings. Each mark keeps
+  the part, its exact coordinates in the part's own frame and in the world, the
+  pose and the camera view, so Claude acts on it without guessing from an image.
+  Claude answers on the mark, and can add its own notes with a line, a label and
+  a sphere to show a check result in the model.
+- **`--review`** writes a folder to publish as a Claude artifact: marks save to
+  the page and reach Claude directly. `--html` is the same viewer in one file,
+  for anywhere else, with "Copy for Claude".
+- **Poses** from the `travel` table: each row swept out and back, its extremes
+  as buttons, with a readout; a part can ride on several tracks. Marks record
+  their pose, and a suggested move made at one pose stays put on its moving part
+  at every other.
+- **Snapping** for Measure and Gap: corners, edges, or hole centres with their
+  diameter.
+- **Compare** with the `--against` version: changed parts in orange, with the
+  changed, removed and new parts listed.
+- **Parts table** per part or group: solid, see-through, outline or hidden;
+  tap a part to zoom to it, isolate it or hide it. Pull-apart and the cut plane
+  as before; taps and gaps ignore what the cut plane hides.
+- **Model pack:** a download holding the viewer, manifest, parts, poses, marks,
+  a README and `tools/decode_pack.mjs` (STLs at any pose), to hand to a new
+  chat. Publishing it again gives the page back, and an empty page offers to
+  import the pack's marks.
+- **Compact models:** parts are meshopt-encoded, 16-bit, gzipped and named by a
+  hash of their content (scale and offset included), so the browser caches them
+  and only changed parts download again; a 76-part, 811,000-triangle assembly
+  is about 2.5 MB.
+- **`review.py notes`** prints the marks from a pack or a JSON export, one line
+  each, with the OpenSCAD transform for suggested moves.
+- **Hardening from an independent review:** malformed marks show as
+  "Unreadable" instead of stopping the page; a part that fails to load is
+  skipped and named, and a bad cached copy is thrown away; a reply being typed
+  survives refreshes; delete takes two taps; the pose and pull-apart are locked
+  while a mark is half made; the page only redraws when something changes; zips
+  are built without freezing it; on a phone the note opens as a bottom sheet with
+  Save in view.
+- **Self-test** checks the pack: poses from travel rows, every part rebuilt by
+  the pack's own decoder, and a new hash for a scaled part.
+
 ## 2.7.0 - 2026-11-30
 
 From turning a MIRACO scan of a brake caliper into STEP files for a CAD assembly:
