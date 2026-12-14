@@ -79,6 +79,12 @@ if OPENSCAD_WASM_DIR="$WASM_DIR" bash "$HERE/oscad.sh" -o "$T/t.stl" --export-fo
   if ! have_native; then
     echo "PNG previews unavailable (no native OpenSCAD)${SUDO_MSG:+ - to enable, ask the user to run: $SUDO_MSG}"
   fi
+  # hardware.scad (screws, nuts, bearings, motors) is built on BOSL2: without it bought parts render empty
+  if bash "$HERE/get_bosl2.sh" >/dev/null 2>&1; then
+    echo "BOSL2: ready (hardware.scad, threads, fillets)"
+  else
+    echo "BOSL2: could not be downloaded - hardware.scad will not work until scripts/get_bosl2.sh succeeds"
+  fi
   exit 0
 fi
 rm -rf "$T"

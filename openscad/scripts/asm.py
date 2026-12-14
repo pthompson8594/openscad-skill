@@ -35,8 +35,8 @@ OSCAD = os.path.join(HERE, "oscad.sh")
 PINS = {"meshoptimizer": "meshoptimizer>=0.24,<2", "matplotlib": "matplotlib>=3.6,<4", "ezdxf": "ezdxf>=1.1,<2", "numpy": "numpy>=1.24,<3", "manifold3d": "manifold3d>=3.0,<4", "scipy": "scipy>=1.10,<2", "pillow": "pillow>=10.1,<13", "cadquery": "cadquery>=2.4,<3"}
 
 
-def need(mod, pipname=None):
-    """import a module, installing it with pip if missing (system, then per-user)"""
+def need(mod, pipname=None, quiet=False):
+    """import a module, installing it with pip if missing (system, then per-user); quiet: no message when that fails"""
     try:
         return __import__(mod)
     except ImportError:
@@ -56,7 +56,8 @@ def need(mod, pipname=None):
     try:
         return __import__(mod)
     except ImportError:
-        sys.stderr.write("could not install %s with pip: %s\n" % (pipname or mod, err))
+        if not quiet:
+            sys.stderr.write("could not install %s with pip: %s\n" % (pipname or mod, err))
         return None
 
 
@@ -64,7 +65,13 @@ np = need("numpy") or sys.exit("asm.py: needs numpy (pip install numpy)")
 
 STEEL = ["#5f6f80", "#74879a", "#8a9bb0", "#a7b4c2", "#4b5a6b", "#9fb0c2", "#c98a2b", "#d9dee4"]
 HW = ["#3f7d5a", "#b5533c", "#b98a3e", "#3b4047", "#2f5f8f", "#3f7fb5", "#6a6f78", "#7a5c8f"]
-TAGS = ("group", "print", "plate", "mat", "flex", "qty", "pieces")
+TAGS = ("group", "print", "plate", "mat", "flex", "qty", "pieces", "bought", "known")
+KNOWN = ("nonmanifold", "open", "pieces")   # faults a part may be tagged known= for
+HWLIKE = re.compile(r"^hw[a-z0-9]?[_.-]", re.I)   # with not hw_: hwf_x, hw-x, HW_x look bought but are not
+SHARED = [os.environ.get("OPENSCAD_SKILL_CACHE") or os.path.expanduser("~/.cache/openscad-skill/parts")]
+SHARED_MAX = 2 * 1024 ** 3   # bytes kept in the shared part cache; oldest used go first
+SHARED_HITS = [0]
+PIECES_SAME = []
 USERLIBS = [os.path.expanduser("~/.local/share/OpenSCAD/libraries"), os.path.expanduser("~/Documents/OpenSCAD/libraries")]
 PFX = [""]
 FAULTS = {"render": 0, "found": 0}
@@ -73,7 +80,7 @@ META = {}
 
 
 BRIEF = [False]
-QUIET = re.compile(r"^(\S+: [0-9.]+ x [0-9.]+ x [0-9.]+ \| vol|unchanged: |parts: |gap \S+ ~ |   closest without overlap|   nothing within|"
+QUIET = re.compile(r"^(\S+: [0-9.]+ x [0-9.]+ x [0-9.]+ \| vol|unchanged: |   \d+: [0-9.]+ mm3, depth |   \.\.\. \d+ more$|gap \S+ ~ |   closest without overlap|   nothing within|"
                    r"   same as |   same shape, only moved|   gap \S+ ~ |   \S+: [xyzuv]\[|   overhang .*: \.\.\.|bom: |print: \d+ files)")
 
 
@@ -218,6 +225,12 @@ def evaluate(scad, defs, cachedir):
                 name, l1, " and %s" % l2 if l2 else "", name))
     if clash_:
         sys.exit("asm.py: name clash - rename your own variable:\n  " + "\n  ".join(clash_))
+    missing = sorted(set(re.findall(r"WARNING: Can't open (?:include file|library) '([^']+)'", txt)))
+    if missing:
+        hint = " - run scripts/get_bosl2.sh (or scripts/setup.sh) once" if any(m.startswith("BOSL2/") for m in missing) else \
+            " - put the file beside the model or in an OpenSCAD library folder"
+        sys.exit("asm.py: the model includes files that can't be found, so parts would render empty or wrong:\n  " +
+                 "\n  ".join(missing[:8]) + ("\n  ... %d more" % (len(missing) - 8) if len(missing) > 8 else "") + "\n" + hint.lstrip(" -"))
     t = {}
     for n in TABLES:
         m = re.search(r"ECHO: ASM_%s = (.*)" % n, txt)
@@ -272,7 +285,15 @@ def parse_parts(rows):
             p["label"] = strs[0]
         if len(strs) > 1:
             p["note"] = strs[1]
-        p["hw"] = p["id"].startswith("hw_")
+        bt = p["tags"].get("bought", "").lower()
+        p["hw"] = p["id"].startswith("hw_") or bt in ("1", "true", "yes")
+        if not p["hw"] and not bt and HWLIKE.match(p["id"]):
+            say("%s: id looks like bought hardware but does not start with hw_, so it is treated as MADE (printed, cut, in the BOM as made, "
+                "PIECES-checked) - rename it hw_..., or tag it bought=1 (bought=0 silences this)" % p["id"])
+        kn = {x.strip().lower() for x in p["tags"].get("known", "").split(",") if x.strip()}
+        if kn - set(KNOWN):
+            say("%s: known=%s not understood - use %s" % (p["id"], ",".join(sorted(kn - set(KNOWN))), "|".join(KNOWN)))
+        p["known"] = kn & set(KNOWN)
         p["label"], p["note"] = BIDI.sub("", p["label"])[:120], BIDI.sub("", p["note"])[:300]
         p["group"] = p["tags"].get("group", p["id"])
         fx = p["tags"].get("flex", "")
@@ -370,6 +391,66 @@ def part_warnings(w, model_warn):
     return [x for x in w if key(x) not in mw]
 
 
+def _shared(c):
+    return os.path.join(SHARED[0], c[:2], c) if c and SHARED[0] else None
+
+
+def shared_get(c, dest, flat):
+    """copy a part rendered under any model file name (same CSG tree, same engine) from the shared cache"""
+    b = _shared(c)
+    if not b or not os.path.isfile(b + ".stl") or (flat and not os.path.isfile(b + ".flat.stl")):
+        return None
+    try:
+        w = json.load(open(b + ".json")).get("warn", [])
+        for src, dst in [(b + ".stl", dest)] + ([(b + ".flat.stl", dest[:-4] + ".flat.stl")] if flat else []):
+            tmp = dst + ".sh.tmp"
+            shutil.copyfile(src, tmp)
+            os.replace(tmp, dst)
+            os.utime(src)
+        return w
+    except Exception:
+        return None
+
+
+def shared_put(c, src, flat, warn):
+    b = _shared(c)
+    if not b:
+        return
+    try:
+        os.makedirs(os.path.dirname(b), exist_ok=True)
+        for s, ext in [(src, ".stl")] + ([(src[:-4] + ".flat.stl", ".flat.stl")] if flat else []):
+            tmp = "%s%s.%d.tmp" % (b, ext, os.getpid())
+            shutil.copyfile(s, tmp)
+            os.replace(tmp, b + ext)
+        json.dump({"warn": warn}, open(b + ".json", "w"))
+    except Exception:
+        pass
+
+
+def shared_prune():
+    root = SHARED[0]
+    if not root or not os.path.isdir(root):
+        return
+    fs = []
+    for dp, _, names in os.walk(root):
+        for n in names:
+            q = os.path.join(dp, n)
+            try:
+                st = os.stat(q)
+                fs.append((st.st_mtime, st.st_size, q))
+            except OSError:
+                pass
+    total = sum(f[1] for f in fs)
+    for _, size, q in sorted(fs):
+        if total <= SHARED_MAX:
+            break
+        try:
+            os.remove(q)
+            total -= size
+        except OSError:
+            pass
+
+
 def export(scad, parts, outdir, defs, model_warn=()):
     os.makedirs(outdir, exist_ok=True)
     kf = os.path.join(outdir, ".keys.json")
@@ -406,6 +487,9 @@ def export(scad, parts, outdir, defs, model_warn=()):
         k = keys.get(p["id"], {})
         p["warn"] = part_warnings(k.get("warn", []), model_warn)
         if k.get("dep") == dep and os.path.exists(stl(p)):
+            b = _shared(k.get("csg"))
+            if b and not os.path.isfile(b + ".stl"):   # cached here before the shared cache existed: share it
+                shared_put(k["csg"], stl(p), bool(p.get("bends")), k.get("warn", []))
             continue
         todo.append(p)
     with ThreadPoolExecutor(max_workers=workers) as ex:
@@ -416,6 +500,15 @@ def export(scad, parts, outdir, defs, model_warn=()):
         if c and k.get("csg") == c and os.path.exists(stl(p)):
             k["dep"] = dep
             keys[p["id"]] = k
+            b = _shared(c)
+            if b and not os.path.isfile(b + ".stl"):
+                shared_put(c, stl(p), bool(p.get("bends")), k.get("warn", []))
+            continue
+        w = shared_get(c, stl(p), bool(p.get("bends")))
+        if w is not None:
+            SHARED_HITS[0] += 1
+            p["warn"] = part_warnings(w, model_warn)
+            keys[p["id"]] = {"dep": dep, "csg": c, "warn": w}
         else:
             p["_csg"] = c
             render.append(p)
@@ -450,7 +543,10 @@ def export(scad, parts, outdir, defs, model_warn=()):
             keys.pop(p["id"], None)
         else:
             keys[p["id"]] = {"dep": dep, "csg": p.get("_csg"), "warn": w}
+            shared_put(p.get("_csg"), stl(p), bool(p.get("bends")), w)
     json.dump(keys, open(kf, "w"))
+    if render:
+        shared_prune()
     return len(render)
 
 
@@ -481,12 +577,19 @@ def report(parts, outdir, show_all, rendered):
             continue
         s = p["st"]
         cur[p["id"]] = s
+        kn = p.get("known", set())
         if s["open"]:
-            FAULTS["render"] += 1
-            say("%s: NOT WATERTIGHT (%d open edges) - usually a cutter face tangent to a surface; offset it" % (p["id"], s["open"]))
+            if "open" in kn:
+                say("%s: not watertight (%d open edges, known=open)" % (p["id"], s["open"]))
+            else:
+                FAULTS["render"] += 1
+                say("%s: NOT WATERTIGHT (%d open edges) - usually a cutter face tangent to a surface; offset it" % (p["id"], s["open"]))
         elif s["nonman"]:
-            FAULTS["render"] += 1
-            say("%s: NON-MANIFOLD (%d edges shared by more than 2 faces) - solids touching along an edge; overlap or separate them" % (p["id"], s["nonman"]))
+            if "nonmanifold" in kn:
+                say("%s: non-manifold (%d edges, known=nonmanifold)" % (p["id"], s["nonman"]))
+            else:
+                FAULTS["render"] += 1
+                say("%s: NON-MANIFOLD (%d edges shared by more than 2 faces) - solids touching along an edge; overlap or separate them" % (p["id"], s["nonman"]))
         o = prev.get(p["id"])
         if not p["hw"]:
             s["pieces"] = o["pieces"] if o and o.get("hash") == s["hash"] and "pieces" in o else piece_count(p)
@@ -500,7 +603,13 @@ def report(parts, outdir, show_all, rendered):
         say("%s: %s | vol %.0f%s | x[%.1f,%.1f] y[%.1f,%.1f] z[%.1f,%.1f]" % (p["id"], size, s["vol"], d, s["lo"][0], s["hi"][0], s["lo"][1], s["hi"][1], s["lo"][2], s["hi"][2]))
     if same:
         say("unchanged: %d parts (identical geometry)" % same)
-    say("parts: %d rendered, %d from cache | engine: %s" % (rendered, len(parts) - rendered, engine().split(";")[0]))
+    if PIECES_SAME:
+        say("PIECES, unchanged since the last run: %s - tag each pieces=N if that is right" % ", ".join("%s %d" % x for x in PIECES_SAME[:12])
+            + (" ... %d more" % (len(PIECES_SAME) - 12) if len(PIECES_SAME) > 12 else ""))
+        del PIECES_SAME[:]
+    sh = " (%d from the shared cache)" % SHARED_HITS[0] if SHARED_HITS[0] else ""
+    SHARED_HITS[0] = 0
+    say("parts: %d rendered, %d from cache%s | engine: %s" % (rendered, len(parts) - rendered, sh, engine().split(";")[0]))
     json.dump(cur, open(nf, "w"))
 
 
@@ -519,7 +628,12 @@ def piece_note(p, n, was):
         say("%s: PIECES %d separate pieces, but pieces=%d says %d%s - a cut may have gone right through it, or two bodies no longer meet" % (
             p["id"], n, want, want, " (was %d)" % was if was and was != n else ""))
     elif want is None and n > 1:
+        if "pieces" in p.get("known", set()):
+            return
         FAULTS["found"] += 1
+        if BRIEF[0] and was == n:
+            PIECES_SAME.append((p["id"], n))
+            return
         say("%s: PIECES %d separate pieces%s - check no cut has gone right through it; if it really is several pieces, tag it pieces=%d" % (
             p["id"], n, " (was %d)" % was if was and was != n else "", n))
     elif was and was != n:
@@ -588,7 +702,8 @@ def overlap_lines(na, nb, I):
     if len(rs) <= 1:
         r = rs[0] if rs else {"depth": 0, "bb": I.bounding_box()}
         return ["OVERLAP %s x %s: %.1f mm3, depth ~%.2f mm at %s" % (na, nb, vol, r["depth"], where(r["bb"]))]
-    out = ["OVERLAP %s x %s: %.1f mm3 in %d places" % (na, nb, vol, len(rs))]
+    dp = max(rs, key=lambda r: r["depth"])
+    out = ["OVERLAP %s x %s: %.1f mm3 in %d places, deepest ~%.2f mm at %s" % (na, nb, vol, len(rs), dp["depth"], where(dp["bb"]))]
     for i, r in enumerate(rs[:6]):
         out.append("   %d: %.1f mm3, depth ~%.2f mm at %s" % (i + 1, r["vol"], r["depth"], where(r["bb"])))
     if len(rs) > 6:
@@ -1993,6 +2108,7 @@ def selftest():
     open(f, "w").write(SELF)
     res = []
     say("engine: " + engine())
+    shared0, SHARED[0] = SHARED[0], os.path.join(d, "shared")   # never touch the user's shared cache
 
     def run(*args):
         buf = io.StringIO()
@@ -2019,6 +2135,55 @@ def selftest():
     out4 = run()
     res.append(("moving an internal hole reports 'same size, shape changed'", "a: " in out4 and "same size, shape changed" in out4))
     res.append(("cache: untouched parts are not re-rendered", "1 rendered" in out4))
+    f2 = os.path.join(d, "t_v2.scad")
+    open(f2, "w").write(open(f).read())
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        main([f2])
+    res.append(("shared cache: a copy under a new file name renders nothing", "parts: 0 rendered" in buf.getvalue() and "from the shared cache" in buf.getvalue()))
+    fm = os.path.join(d, "miss.scad")
+    open(fm, "w").write('include <BOSL2/no_such_file.scad>\npart="all";\nparts=[["a"]];\ncube(1);\n')
+    try:
+        main([fm])
+        em = ""
+    except SystemExit as e:
+        em = str(e.code)
+    res.append(("a missing include stops the run and names the file", "can't be found" in em and "BOSL2/no_such_file.scad" in em and "get_bosl2.sh" in em))
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        pp = {q["id"]: q for q in parse_parts([["hwf_x", "Fasteners"], ["nut", "Nut", "bought=1"], ["hw_ok"], ["hwheel"], ["ref", "known=nonmanifold,pieces"]])}
+    ob = buf.getvalue()
+    res.append(("hw-looking id warned, bought=1 counts as bought, known= parsed",
+                "hwf_x: id looks like bought hardware" in ob and "hw_ok:" not in ob and "hwheel" not in ob and "nut:" not in ob
+                and pp["nut"]["hw"] and not pp["hwf_x"]["hw"] and pp["ref"]["known"] == {"nonmanifold", "pieces"}))
+    fk = os.path.join(d, "k.scad")
+    open(fk, "w").write('part="all";\nparts=[["p","Plate"],["two","Two","known=pieces"],["three","Three"]];\n'
+                        'module pick(n){ if(part=="all"||part==n) children(); }\n'
+                        'pick("p") cube([30,10,2]);\n'
+                        'pick("two") for(x=[0,20]) translate([x,0,1]) cube([5,10,3]);\n'
+                        'pick("three") for(x=[50,60]) translate([x,0,0]) cube(2);\n')
+    outs = []
+    for extra in ([], ["--clash", "--brief"]):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            try:
+                main([fk] + extra)
+            except SystemExit:
+                pass
+        outs.append(buf.getvalue())
+    res.append(("--brief: clash keeps the deepest point per pair, drops region lines, keeps the parts line",
+                re.search(r"OVERLAP p x two: [0-9.]+ mm3 in 2 places, deepest ~1\.00 mm", outs[1]) is not None
+                and "   1: " not in outs[1] and "parts: " in outs[1]))
+    res.append(("known=pieces silences PIECES; an unchanged PIECES warning folds into one line under --brief",
+                "two: PIECES" not in outs[0] + outs[1] and "three: PIECES 2" in outs[0]
+                and "three: PIECES" not in outs[1] and "PIECES, unchanged since the last run: three 2" in outs[1]))
+    try:
+        import section as S_
+        from PIL import Image as I_, ImageDraw as D_, ImageFont as F_
+        lab = S_.fit_label(D_.Draw(I_.new("RGB", (400, 40))), "A very long label that will never fit in the legend (housing_up_L)", "housing_up_L", F_.load_default(), 150)
+        res.append(("section legend shortens the label but keeps the part id", lab.endswith("(housing_up_L)") and "…" in lab))
+    except Exception as e:
+        res.append(("section legend shortens the label but keeps the part id (%s)" % e, False))
     t = read_stl(os.path.join(d, "t_parts", "c.stl"))
     res.append(("watertight check flags a mesh with a missing triangle", open_edges(t) == 0 and open_edges(t[1:]) == 3))
     o = outline(*components(read_stl(os.path.join(d, "t_parts", "b.stl")))[0])
@@ -2219,7 +2384,7 @@ pick("l") translate([20,0,4.02]) cube([5,5,1]);
     res.append(("design log: one file for slot_v1 and slot_v2, entries in order with run facts, carried in the bundle, never written through a link",
                 linked and lt.startswith("# slot design log") and lt.index("### slot_v1") < lt.index("### slot_v2") and "**Changed:** slot 1 mm wider" in lt
                 and "CHANGED Base (base)" in lt and "ring: PIECES" in lt and bool(zs2) and "slot_log.md" in zipfile.ZipFile(os.path.join(sd2, zs2[0])).namelist()))
-    res.append(("--brief leaves out per-part size lines but keeps problems", o7.split("against s1")[-1].count("| vol") == 0 and o7.count("ring: PIECES") >= 3))
+    res.append(("--brief leaves out per-part size lines but keeps problems", o7.split("against s1")[-1].count("| vol") == 0 and o7.count("ring: PIECES") >= 2 and "PIECES, unchanged since the last run: ring 2" in o7))
     dd_ = os.path.join(d, "draw")
     os.makedirs(dd_)
     fd = os.path.join(dd_, "dw.scad")
@@ -2298,6 +2463,7 @@ pick("l") translate([20,0,4.02]) cube([5,5,1]);
     for name, good in res:
         print(("PASS " if good else "FAIL ") + name)
     allok = all(g for _, g in res)
+    SHARED[0] = shared0
     print("selftest: " + ("PASS" if allok else "FAIL (outputs in %s)" % d))
     if allok:
         import shutil
@@ -2442,9 +2608,11 @@ def main(argv=None):
                         prev["parts"][(str(vs[0]) + "~" if len(sets) > 1 else "") + p["id"]] = read_stl(f)
         try:
             try:
-                need("meshoptimizer")
+                mo_ok = need("meshoptimizer", quiet=True) is not None
             except Exception:
-                pass   # review.py falls back to plain 16-bit parts
+                mo_ok = False   # review.py falls back to plain 16-bit parts
+            if not mo_ok:
+                say("viewer: meshoptimizer not available, parts stored uncompressed (works the same, larger download)")
             import review
             review.build(sets, base, a.title or os.path.basename(base), rev, travel_by, prev, single=bool(a.html or a.bundle), folder=bool(a.review),
                          meta=META, pose_list=pose_list, colours=colours)

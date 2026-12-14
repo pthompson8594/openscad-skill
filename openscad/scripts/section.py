@@ -47,6 +47,22 @@ from PIL import Image, ImageDraw, ImageFont  # noqa: E402
 WIN = re.compile(r"^(around|box)\s*=\s*(.+)$")
 
 
+def fit_label(d, lab, pid, font, width):
+    """legend text that fits `width` px: shorten the label, never the part id in brackets"""
+    def w(s):
+        try:
+            return d.textlength(s, font=font)
+        except Exception:
+            return 7 * len(s)
+    if w(lab) <= width:
+        return lab
+    tail = " (%s)" % pid if pid and lab.endswith("(%s)" % pid) else ""
+    head = lab[:len(lab) - len(tail)] if tail else lab
+    while head and w(head.rstrip() + "…" + tail) > width:
+        head = head[:-1]
+    return (head.rstrip() + "…" + tail) if head else (pid or lab)[:max(4, int(width // 7))]
+
+
 def window(spec):
     """zoom options in a plane spec: around=PART[:margin] or box=u0:u1:v0:v1 (plane coordinates)"""
     for p in [s.strip() for s in spec.split(",")]:
@@ -195,7 +211,7 @@ def section(items, spec, out, size=720, gapmax=0.5):
     for i, (lab, cs, col, pid) in enumerate(cut):
         x, y = 8 + (i % 2) * (img.width // 2), H + 8 + (i // 2) * 22
         d.rectangle([x, y + 2, x + 14, y + 16], fill=col, outline=(30, 30, 30))
-        d.text((x + 20, y + 2), lab[:40], fill=(20, 20, 20), font=font)
+        d.text((x + 20, y + 2), fit_label(d, lab, pid, font, img.width // 2 - 28), fill=(20, 20, 20), font=font)
     if (count > 1).any():
         y = H + 8 + rows * 22
         d.rectangle([8, y + 2, 22, y + 16], fill=(220, 30, 30))
