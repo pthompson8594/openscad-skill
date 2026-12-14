@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.9.0 - unreleased
+## 2.9.0 - 2026-12-14
 
 From testing the tool on a 420-part IDEX printer (2,600 part pairs, 2-core workspace):
 
