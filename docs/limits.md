@@ -11,6 +11,9 @@ What it does not do yet, and where to double-check its output.
   Freeform castings get reference STEPs instead (an exact faceted solid and a
   simplified envelope with true holes); an editable model of one still needs
   modelling by hand from the measurements.
+- Any edit costs one OpenSCAD evaluation per part to find what changed: on a
+  420-part model on two cores that is about a minute, however small the edit.
+  A run with no edits at all is a few seconds.
 - A faceted STEP is large: about 2.5 KB per triangle, so 25,000 triangles make
   about 60 MB (13 MB zipped).
 - Scans must be meshes. A point cloud (such as Revopoint's `fuse.ply`) is

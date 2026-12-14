@@ -1,7 +1,31 @@
 # Changelog
 
-## 2.8.3 - unreleased
+## 2.9.0 - unreleased
 
+From testing the tool on a 420-part IDEX printer (2,600 part pairs, 2-core workspace):
+
+- **Shared part cache.** A part rendered under one file name is reused under any
+  other (same CSG tree, same engine): a `_vN` copy, an `--against` run or a pose
+  copy now renders only what changed. On the printer a renamed copy went from
+  357 s to 59 s, and `--against` from 356 s to 64 s. Kept in
+  `~/.cache/openscad-skill/parts` (or `$OPENSCAD_SKILL_CACHE`), up to 2 GB,
+  least recently used first out.
+- **Missing includes stop the run.** A model whose `include`/`use` files can't be
+  found now stops before rendering and names them, instead of rendering bought
+  parts empty and reporting their checks as "part not found".
+  `setup.sh` now installs BOSL2, which `hardware.scad` needs.
+- **`bought=1` tag, and a warning for ids that look bought.** An id such as
+  `hwf_frame` or `HW_x` is not `hw_`, so it was silently printed, listed as made
+  in the BOM and PIECES-checked. The run now says so.
+- **`known=nonmanifold|open|pieces` tag** for faults you accept (a reference
+  mesh, a fastener group): still reported, no longer counted in the exit code,
+  so the exit code can be used in scripts again.
+- **Quieter `--brief`:** an overlap in several places prints one line with its
+  deepest point (no per-region lines: 220 lines became 53 on the printer);
+  PIECES warnings unchanged since the last run fold into one line; the
+  `parts:` summary line now shows.
+- **Section legend** shortens a long label but keeps the part id.
+- The viewer's optional mesh compression reports a failed install in one line.
 - **Licence is now MIT** (was MIT No Attribution). Copies and substantial
   portions must keep the copyright notice. Releases up to 2.8.2 stay under
   MIT-0. The released `openscad.skill` now carries the `LICENSE` file.
