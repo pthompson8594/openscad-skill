@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.10.0 - unreleased
+## 2.10.0 - 2026-12-16
 
 From lightening the Z bearing housings and Z motor mounts of a printed IDEX printer:
 
