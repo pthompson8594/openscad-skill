@@ -1,5 +1,24 @@
 # Changelog
 
+## 2.10.0 - unreleased
+
+From lightening the Z bearing housings and Z motor mounts of a printed IDEX printer:
+
+- **Topology optimization** (`scripts/topopt.py`, guide in `reference/topopt.md`).
+  Removes the plastic that carries little load from a printed part, for a target
+  share of its volume, under every load case you give it, and keeps it printable
+  without supports (every voxel stands on its 45° cone, for any axis-aligned
+  build direction). The result is a mask that OpenSCAD intersects with the exact
+  part, so bores, grooves, seats and bolt faces stay exact. Keep, void, fixed and
+  load regions are boxes, tubes, cones, spheres, hulls or an STL of a `keep()`
+  module; a torque or a load shared by several screws is one case. `check`
+  compares parts under the same loads (stiffness, stress, tension across layers),
+  `printable` lists overhangs and islands that start in mid-air, and `slice`
+  measures grams and print time with the PrusaSlicer CLI. On the printer: a
+  bearing housing went from 57.5 g to 32.9 g (2 h 44 to 1 h 34 min) keeping
+  68–89 % of its stiffness; a motor mount from 51.2 g to 32.4 g.
+  Its own self-test (`topopt.py --selftest`) runs on every push.
+
 ## 2.9.0 - 2026-12-14
 
 From testing the tool on a 420-part IDEX printer (2,600 part pairs, 2-core workspace):

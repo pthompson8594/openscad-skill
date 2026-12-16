@@ -48,6 +48,15 @@ jobs:
           [ $rc -eq 0 ] || { grep -E "FAIL|Error|Traceback" scan2cad.txt | head -10 | sed 's/^/::error::/'; }
           exit $rc
 
+      - name: Topology optimizer self-test
+        run: |
+          python3 -m pip install -q trimesh scipy scikit-image pyamg rtree shapely manifold3d 2>&1 | tail -5 || true
+          rc=0; python3 openscad/scripts/topopt.py --selftest > topopt.txt 2>&1 || rc=$?
+          cat topopt.txt
+          { echo '### topopt self-test'; echo '```'; tail -16 topopt.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          [ $rc -eq 0 ] || { grep -E "FAIL|Error|Traceback" topopt.txt | head -10 | sed 's/^/::error::/'; }
+          exit $rc
+
   release:
     needs: test
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
