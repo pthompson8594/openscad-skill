@@ -88,6 +88,13 @@ Everything the skill does, in detail. The [README](../README.md) has the short v
   counterbores, and sets the frame on two bolt holes.
 
   ![The hub scan coloured by its distance from the rebuilt model: almost all within 0.2 mm](images/scan-deviation.png)
+- **Lighter printed parts:** topology optimization removes the plastic that
+  carries little load, for a target share of the volume, under every load case
+  you list (forces, a motor's torque), keeping bores, seats and bolt faces exact
+  and the part printable without supports in its print direction. It then
+  compares the part before and after: stiffness per load, stress, tension
+  across layers, overhangs, and grams and print time from PrusaSlicer. A printed
+  bearing housing went from 57.5 g to 32.9 g and kept most of its stiffness.
 - **Flat cut files:** for laser, plasma or waterjet work it flattens every
   sheet in the assembly to a DXF outline and writes a cut list with quantity,
   size, thickness and cut length.

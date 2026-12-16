@@ -54,6 +54,10 @@ What it does not do yet, and where to double-check its output.
   The self-test passes on both. Scan to solid was tested on a wheel hub scan
   (1.9 million triangles) and a transmission scan (9.1 million); the freeform
   route on a brake caliper scan from a Revopoint MIRACO (1.3 million).
+- Topology optimization treats the plastic as one uniform material, though a
+  print is weaker between layers (it reports that stress separately), and is
+  linear: no buckling, fatigue, creep or bolt preload. Its result is only as
+  good as the loads you give it, and a 100 mm part takes 10 to 15 minutes.
 
 ---
 

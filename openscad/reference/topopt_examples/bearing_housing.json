@@ -1,0 +1,273 @@
+{
+ "example": "Spline IDEX v84 Z bearing housing: two LM12UU sleeves on a 12 mm rod and a pivot boss; 38% of the block. Domain STL not included.",
+ "domain": "bearing_housing_domain.stl",
+ "out": "bearing_housing_38",
+ "h": 1.5,
+ "rmin": 1.6,
+ "iters": 50,
+ "volfrac": 0.38,
+ "penal": 3.0,
+ "material": {
+  "E": 3000,
+  "nu": 0.35,
+  "note": "ASA-CF, FDM, conservative in-plane modulus; interlayer strength taken as 20 MPa"
+ },
+ "print_dir": "+z",
+ "keep": [
+  {
+   "type": "cyl",
+   "axis": "z",
+   "c": [
+    -15,
+    0
+   ],
+   "r": [
+    0,
+    14.1
+   ],
+   "span": [
+    0,
+    38
+   ],
+   "why": "lower LM12UU sleeve: bore, snap ring groove, seat, 3 mm wall outside the groove"
+  },
+  {
+   "type": "cyl",
+   "axis": "z",
+   "c": [
+    -15,
+    0
+   ],
+   "r": [
+    0,
+    10
+   ],
+   "span": [
+    38,
+    62
+   ],
+   "why": "3 mm tube round the rod between the sleeves, so the upper sleeve has something to print on"
+  },
+  {
+   "type": "cone",
+   "c": [
+    -15,
+    0
+   ],
+   "r": [
+    10,
+    14.2
+   ],
+   "z": [
+    57.9,
+    62.1
+   ],
+   "why": "45 deg flare from the tube out to the upper sleeve"
+  },
+  {
+   "type": "cyl",
+   "axis": "z",
+   "c": [
+    -15,
+    0
+   ],
+   "r": [
+    0,
+    14.1
+   ],
+   "span": [
+    62,
+    100
+   ],
+   "why": "upper LM12UU sleeve"
+  },
+  {
+   "type": "hull",
+   "points": [
+    [
+     -7,
+     -21,
+     39
+    ],
+    [
+     -7,
+     -21,
+     61
+    ],
+    [
+     -7,
+     13,
+     39
+    ],
+    [
+     -7,
+     13,
+     61
+    ],
+    [
+     6.8,
+     -21,
+     39
+    ],
+    [
+     6.8,
+     -21,
+     61
+    ],
+    [
+     6.8,
+     13,
+     39
+    ],
+    [
+     6.8,
+     13,
+     61
+    ],
+    [
+     -0.09999999999999964,
+     -14.1,
+     32.1
+    ],
+    [
+     -0.09999999999999964,
+     6.1,
+     32.1
+    ]
+   ],
+   "why": "pivot: boss, M8 hole and the nut slot from the front face, 4 mm round them, with a 45 deg skirt underneath so it prints without support"
+  }
+ ],
+ "fixed": [
+  {
+   "type": "cyl",
+   "axis": "z",
+   "c": [
+    -15,
+    0
+   ],
+   "r": [
+    0,
+    11.4
+   ],
+   "span": [
+    2,
+    33
+   ]
+  },
+  {
+   "type": "cyl",
+   "axis": "z",
+   "c": [
+    -15,
+    0
+   ],
+   "r": [
+    0,
+    11.4
+   ],
+   "span": [
+    67,
+    98
+   ]
+  }
+ ],
+ "loads": [
+  {
+   "name": "push toward the rod",
+   "region": [
+    {
+     "type": "box",
+     "min": [
+      2,
+      -9,
+      41
+     ],
+     "max": [
+      6.8,
+      9,
+      59
+     ]
+    }
+   ],
+   "force": [
+    -150,
+    0,
+    0
+   ],
+   "weight": 1
+  },
+  {
+   "name": "pull away from the rod",
+   "region": [
+    {
+     "type": "box",
+     "min": [
+      2,
+      -9,
+      41
+     ],
+     "max": [
+      6.8,
+      9,
+      59
+     ]
+    }
+   ],
+   "force": [
+    150,
+    0,
+    0
+   ],
+   "weight": 1
+  },
+  {
+   "name": "side load along the web",
+   "region": [
+    {
+     "type": "box",
+     "min": [
+      2,
+      -9,
+      41
+     ],
+     "max": [
+      6.8,
+      9,
+      59
+     ]
+    }
+   ],
+   "force": [
+    0,
+    100,
+    0
+   ],
+   "weight": 0.5
+  },
+  {
+   "name": "vertical (gantry drag)",
+   "region": [
+    {
+     "type": "box",
+     "min": [
+      2,
+      -9,
+      41
+     ],
+     "max": [
+      6.8,
+      9,
+      59
+     ]
+    }
+   ],
+   "force": [
+    0,
+    0,
+    -80
+   ],
+   "weight": 0.5
+  }
+ ]
+}

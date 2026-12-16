@@ -58,6 +58,10 @@ Be aware of this before using it. On first use the skill may install:
 - For scans only (`scripts/scan2cad.py`): `trimesh`, `matplotlib`,
   `fast_simplification`, `rtree`, `networkx`, `scikit-image` and `shapely` from
   PyPI, on its first run; for freeform scans also `libigl` and `pymeshfix`.
+- For topology optimization only (`scripts/topopt.py`): `trimesh`, `scipy`,
+  `scikit-image`, `pyamg`, `rtree` and `shapely` from PyPI on its first run
+  (`manifold3d` for its self-test). Measuring grams and print time uses
+  PrusaSlicer if it is installed; the skill does not install it.
 - BOSL2 v2.0.768 from GitHub (`bash scripts/get_bosl2.sh`, about 6 MB) into
   OpenSCAD's user library folder, only for models that use it or the hardware
   layer.

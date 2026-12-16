@@ -1,0 +1,596 @@
+{
+ "example": "Spline IDEX v85 Z motor mount (front): NEMA 17 deck with legs and a bolt pad, printed deck down (-z); 40% of the block. Domain STL not included.",
+ "domain": "motor_mount_domain.stl",
+ "out": "motor_mount_40",
+ "h": 1.5,
+ "rmin": 2.6,
+ "iters": 50,
+ "volfrac": 0.4,
+ "penal": 3.0,
+ "material": {
+  "E": 3000,
+  "nu": 0.35,
+  "note": "ASA-CF, FDM, conservative modulus; interlayer strength taken as 20 MPa"
+ },
+ "print_dir": "-z",
+ "note": "prints deck down (rotated 180 about x), so the build direction is local -z",
+ "keep": [
+  {
+   "type": "cyl",
+   "axis": "z",
+   "c": [
+    7.5,
+    -15.5
+   ],
+   "r": [
+    0,
+    5.7
+   ],
+   "span": [
+    50.002500000000005,
+    61.7625
+   ],
+   "why": "M3 boss for the motor screw and its sunk head"
+  },
+  {
+   "type": "cyl",
+   "axis": "z",
+   "c": [
+    7.5,
+    15.5
+   ],
+   "r": [
+    0,
+    5.7
+   ],
+   "span": [
+    50.002500000000005,
+    61.7625
+   ],
+   "why": "M3 boss for the motor screw and its sunk head"
+  },
+  {
+   "type": "cyl",
+   "axis": "z",
+   "c": [
+    38.5,
+    -15.5
+   ],
+   "r": [
+    0,
+    5.7
+   ],
+   "span": [
+    50.002500000000005,
+    61.7625
+   ],
+   "why": "M3 boss for the motor screw and its sunk head"
+  },
+  {
+   "type": "cyl",
+   "axis": "z",
+   "c": [
+    38.5,
+    15.5
+   ],
+   "r": [
+    0,
+    5.7
+   ],
+   "span": [
+    50.002500000000005,
+    61.7625
+   ],
+   "why": "M3 boss for the motor screw and its sunk head"
+  },
+  {
+   "type": "cyl",
+   "axis": "z",
+   "c": [
+    23,
+    0
+   ],
+   "r": [
+    13,
+    16.6
+   ],
+   "span": [
+    50.002500000000005,
+    61.7625
+   ],
+   "why": "3 mm ring round the coupler bore"
+  },
+  {
+   "type": "box",
+   "min": [
+    25,
+    -36,
+    0
+   ],
+   "max": [
+    46,
+    -22.5,
+    13
+   ],
+   "why": "foot: M5 up from the base plate into its nut slot"
+  },
+  {
+   "type": "box",
+   "min": [
+    25,
+    22.5,
+    0
+   ],
+   "max": [
+    46,
+    36,
+    13
+   ],
+   "why": "foot: M5 up from the base plate into its nut slot"
+  },
+  {
+   "type": "box",
+   "min": [
+    0,
+    -36,
+    8
+   ],
+   "max": [
+    14,
+    -22.5,
+    46
+   ],
+   "why": "pad bolted to the column / rear wall: 2 M5 and nut slots"
+  }
+ ],
+ "fixed": [
+  {
+   "type": "box",
+   "min": [
+    25,
+    -36,
+    -1.0
+   ],
+   "max": [
+    46,
+    -22.5,
+    1.2
+   ]
+  },
+  {
+   "type": "box",
+   "min": [
+    25,
+    22.5,
+    -1.0
+   ],
+   "max": [
+    46,
+    36,
+    1.2
+   ]
+  },
+  {
+   "type": "box",
+   "min": [
+    -1.0,
+    -36,
+    8
+   ],
+   "max": [
+    1.2000000000000002,
+    -22.5,
+    46
+   ]
+  }
+ ],
+ "loads": [
+  {
+   "name": "lead screw pushes the motor down (gantry weight share x5)",
+   "region": [
+    {
+     "type": "cyl",
+     "axis": "z",
+     "c": [
+      7.5,
+      -15.5
+     ],
+     "r": [
+      1.7,
+      5.7
+     ],
+     "span": [
+      50.002500000000005,
+      61.7625
+     ]
+    },
+    {
+     "type": "cyl",
+     "axis": "z",
+     "c": [
+      7.5,
+      15.5
+     ],
+     "r": [
+      1.7,
+      5.7
+     ],
+     "span": [
+      50.002500000000005,
+      61.7625
+     ]
+    },
+    {
+     "type": "cyl",
+     "axis": "z",
+     "c": [
+      38.5,
+      -15.5
+     ],
+     "r": [
+      1.7,
+      5.7
+     ],
+     "span": [
+      50.002500000000005,
+      61.7625
+     ]
+    },
+    {
+     "type": "cyl",
+     "axis": "z",
+     "c": [
+      38.5,
+      15.5
+     ],
+     "r": [
+      1.7,
+      5.7
+     ],
+     "span": [
+      50.002500000000005,
+      61.7625
+     ]
+    }
+   ],
+   "force": [
+    0,
+    0,
+    -200
+   ],
+   "weight": 1
+  },
+  {
+   "name": "lead screw pulls the motor up",
+   "region": [
+    {
+     "type": "cyl",
+     "axis": "z",
+     "c": [
+      7.5,
+      -15.5
+     ],
+     "r": [
+      1.7,
+      5.7
+     ],
+     "span": [
+      50.002500000000005,
+      61.7625
+     ]
+    },
+    {
+     "type": "cyl",
+     "axis": "z",
+     "c": [
+      7.5,
+      15.5
+     ],
+     "r": [
+      1.7,
+      5.7
+     ],
+     "span": [
+      50.002500000000005,
+      61.7625
+     ]
+    },
+    {
+     "type": "cyl",
+     "axis": "z",
+     "c": [
+      38.5,
+      -15.5
+     ],
+     "r": [
+      1.7,
+      5.7
+     ],
+     "span": [
+      50.002500000000005,
+      61.7625
+     ]
+    },
+    {
+     "type": "cyl",
+     "axis": "z",
+     "c": [
+      38.5,
+      15.5
+     ],
+     "r": [
+      1.7,
+      5.7
+     ],
+     "span": [
+      50.002500000000005,
+      61.7625
+     ]
+    }
+   ],
+   "force": [
+    0,
+    0,
+    100
+   ],
+   "weight": 0.5
+  },
+  {
+   "name": "side load toward the column",
+   "region": [
+    {
+     "type": "cyl",
+     "axis": "z",
+     "c": [
+      7.5,
+      -15.5
+     ],
+     "r": [
+      1.7,
+      5.7
+     ],
+     "span": [
+      50.002500000000005,
+      61.7625
+     ]
+    },
+    {
+     "type": "cyl",
+     "axis": "z",
+     "c": [
+      7.5,
+      15.5
+     ],
+     "r": [
+      1.7,
+      5.7
+     ],
+     "span": [
+      50.002500000000005,
+      61.7625
+     ]
+    },
+    {
+     "type": "cyl",
+     "axis": "z",
+     "c": [
+      38.5,
+      -15.5
+     ],
+     "r": [
+      1.7,
+      5.7
+     ],
+     "span": [
+      50.002500000000005,
+      61.7625
+     ]
+    },
+    {
+     "type": "cyl",
+     "axis": "z",
+     "c": [
+      38.5,
+      15.5
+     ],
+     "r": [
+      1.7,
+      5.7
+     ],
+     "span": [
+      50.002500000000005,
+      61.7625
+     ]
+    }
+   ],
+   "force": [
+    -50,
+    0,
+    0
+   ],
+   "weight": 0.5
+  },
+  {
+   "name": "side load along the frame",
+   "region": [
+    {
+     "type": "cyl",
+     "axis": "z",
+     "c": [
+      7.5,
+      -15.5
+     ],
+     "r": [
+      1.7,
+      5.7
+     ],
+     "span": [
+      50.002500000000005,
+      61.7625
+     ]
+    },
+    {
+     "type": "cyl",
+     "axis": "z",
+     "c": [
+      7.5,
+      15.5
+     ],
+     "r": [
+      1.7,
+      5.7
+     ],
+     "span": [
+      50.002500000000005,
+      61.7625
+     ]
+    },
+    {
+     "type": "cyl",
+     "axis": "z",
+     "c": [
+      38.5,
+      -15.5
+     ],
+     "r": [
+      1.7,
+      5.7
+     ],
+     "span": [
+      50.002500000000005,
+      61.7625
+     ]
+    },
+    {
+     "type": "cyl",
+     "axis": "z",
+     "c": [
+      38.5,
+      15.5
+     ],
+     "r": [
+      1.7,
+      5.7
+     ],
+     "span": [
+      50.002500000000005,
+      61.7625
+     ]
+    }
+   ],
+   "force": [
+    0,
+    50,
+    0
+   ],
+   "weight": 0.5
+  },
+  {
+   "name": "motor torque reaction, 1 Nm",
+   "parts": [
+    {
+     "region": [
+      {
+       "type": "cyl",
+       "axis": "z",
+       "c": [
+        7.5,
+        -15.5
+       ],
+       "r": [
+        1.7,
+        5.7
+       ],
+       "span": [
+        50.002500000000005,
+        61.7625
+       ]
+      }
+     ],
+     "force": [
+      8.061017305526642,
+      -8.061017305526642,
+      0
+     ]
+    },
+    {
+     "region": [
+      {
+       "type": "cyl",
+       "axis": "z",
+       "c": [
+        7.5,
+        15.5
+       ],
+       "r": [
+        1.7,
+        5.7
+       ],
+       "span": [
+        50.002500000000005,
+        61.7625
+       ]
+      }
+     ],
+     "force": [
+      -8.061017305526642,
+      -8.061017305526642,
+      0
+     ]
+    },
+    {
+     "region": [
+      {
+       "type": "cyl",
+       "axis": "z",
+       "c": [
+        38.5,
+        -15.5
+       ],
+       "r": [
+        1.7,
+        5.7
+       ],
+       "span": [
+        50.002500000000005,
+        61.7625
+       ]
+      }
+     ],
+     "force": [
+      8.061017305526642,
+      8.061017305526642,
+      0
+     ]
+    },
+    {
+     "region": [
+      {
+       "type": "cyl",
+       "axis": "z",
+       "c": [
+        38.5,
+        15.5
+       ],
+       "r": [
+        1.7,
+        5.7
+       ],
+       "span": [
+        50.002500000000005,
+        61.7625
+       ]
+      }
+     ],
+     "force": [
+      -8.061017305526642,
+      8.061017305526642,
+      0
+     ]
+    }
+   ],
+   "weight": 0.5
+  }
+ ],
+ "keep_needs_support": true
+}
