@@ -44,7 +44,8 @@ scikit-image, pyamg, rtree and shapely. `python3 -I $S/topopt.py --selftest` mus
    - `volfrac` share of the domain to keep (keep regions count). Start at 0.4; try 0.33–0.45 and pick by the
      check numbers. `iters` 50, `penal` 3.
 4. `topopt.py run spec.json` → `OUT_mask.stl` (a smooth solid that runs a little past the domain), `OUT_rho.npy`,
-   `OUT_log.json`. It warns about kept voxels that ended up unsupported: add the skirt it asks for.
+   `OUT_log.json`, and `OUT_tie.stl` when the result would touch the bed in several separate places (see Bed ties).
+   It warns about kept voxels that ended up unsupported: add the skirt it asks for.
 5. **Back to OpenSCAD:** keep the exact part and cut it with the mask:
 
    ```scad
@@ -52,20 +53,40 @@ scikit-image, pyamg, rtree and shapely. `python3 -I $S/topopt.py --selftest` mus
    ```
 
    `part()` is the exact domain model, `keep()` the keep regions drawn exactly (bosses, sleeves, pads). Render it,
-   watertight, then `asm.py --clash` as usual if it sits in an assembly.
+   watertight, then `asm.py --clash` as usual if it sits in an assembly. With bed ties:
+   `union() { part_opt(); import("OUT_tie.stl", convexity=4); }`.
 6. **Check before and after, same loads:**
    - `topopt.py check spec.json part.stl part_opt.stl` → per load case: stiffness at the load (N/mm),
      displacement, von Mises p99 and max, and tension across layers (stress along the build axis), plus ratios to
      the first file. Elements touching a support or load are left out of the stress (point supports give false
      peaks). Compare layer tension with the layer strength (about 20 MPa for ASA, 25 for PLA) and keep a large factor.
-   - `topopt.py printable part_opt.stl --dir=+z` → overhang area past 45°, flat ceilings, the largest patches and
-     any island that starts in mid-air, in model coordinates. The 45° rule holds on the voxel grid; smoothing can dip
+   - `topopt.py printable part_opt.stl --dir=+z` → overhang area past 45°, flat ceilings, the largest patches,
+     any island that starts in mid-air (model coordinates), and how many separate places it touches the bed. The 45° rule holds on the voxel grid; smoothing can dip
      a little past it, and exact keep shapes add their own flat undersides (nut slots, counterbores).
    - `topopt.py slice part.stl part_opt.stl --dir=+z` → grams and print time from the PrusaSlicer CLI with
      `topopt_slicer.ini` (3 walls, 25% gyroid, 0.2 mm; `--ini` for the user's profile). If PrusaSlicer isn't
      installed it says so: report volumes instead and give the install command for the user to run.
 7. **Report:** volume or grams and time before → after, stiffness per case as a % of before, worst stress against
    the layer strength, the loads assumed (and the real ones), and anything the printable check found.
+
+## Bed ties
+
+An optimized part often stands on several small feet (the corners round bolt bosses, the ends of ribs) joined only
+higher up. Each foot holds the bed by a few mm², and as the nozzle lays plastic on one side of a foot and then the
+other it rocks, a little more every layer, until it lets go and the print fails. A bed tie joins the feet along the
+bed so the part holds as one footprint:
+
+- `run` does it by itself when `print_dir` is set (spec `"bed_tie": {"width": 2, "height": 3}`, or `false` to skip):
+  `OUT_tie.stl`, already cut to the domain, goes in a `union()` with the optimized part.
+- `topopt.py bedtie final.stl --domain domain.stl --dir=+z [--width 2] [--height 3] [--out tie.stl]` does it on any
+  rendered part (exact strips; use it for parts optimized before this, or after editing the keep shapes).
+
+The strips follow the shortest routes that link every foot (a minimum spanning tree), inside the domain's outline on the
+bed, and are cut to the domain, so its holes, slots and grooves stay open and a strip left on only fills space the full
+part had. Where two feet are separated by a gap the full part had too (a slot, a gap between two arms), the strip runs
+under the part's shadow and `bedtie` names it with its length: check nothing sits in that gap in the assembly
+(`asm.py --clash`), or snip that strip off after printing. Without `--domain` every strip runs under the part's shadow.
+Islands that start in mid-air are not touched. The strips snip off with side cutters, or can stay.
 
 ## Spec reference
 
@@ -81,6 +102,7 @@ scikit-image, pyamg, rtree and shapely. `python3 -I $S/topopt.py --selftest` mus
 | `keep`, `void`, `fixed` | lists of primitives |
 | `loads` | `[{name, region, force, weight}]` or `[{name, parts:[{region, force}], weight}]` |
 | `level` | density at which the mask is cut (0.5) |
+| `bed_tie` | `{"width": 2, "height": 3}` strips joining separate feet on the bed (default on when `print_dir` is set); `false` skips |
 
 Primitives (any number, unioned; extra keys such as `why` are ignored, so note the reason in each):
 `{"type":"box","min":[x,y,z],"max":[x,y,z]}` ·

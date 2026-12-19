@@ -91,7 +91,9 @@ Everything the skill does, in detail. The [README](../README.md) has the short v
 - **Lighter printed parts:** topology optimization removes the plastic that
   carries little load, for a target share of the volume, under every load case
   you list (forces, a motor's torque), keeping bores, seats and bolt faces exact
-  and the part printable without supports in its print direction. It then
+  and the part printable without supports in its print direction. Where the
+  result stands on several separate feet, thin strips along the bed join them
+  into one footprint (snip them off after printing, or leave them). It then
   compares the part before and after: stiffness per load, stress, tension
   across layers, overhangs, and grams and print time from PrusaSlicer. A printed
   bearing housing went from 57.5 g to 32.9 g and kept most of its stiffness.
