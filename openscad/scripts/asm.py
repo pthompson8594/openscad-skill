@@ -156,6 +156,8 @@ def deps(scad, seen=None):
     t = re.sub(r"/\*.*?\*/", "", t, flags=re.S)
     t = re.sub(r"//[^\n]*", "", t)
     lits = re.findall(r'\b(?:import|surface)\s*\(\s*(?:file\s*=\s*)?"([^"]+)"', t)
+    # a file picked by a condition or a variable (import(r ? "a.stl" : "b.stl")) is a dependency too
+    lits += re.findall(r'"([^"]+\.(?:stl|off|obj|3mf|amf|dxf|svg|png|dat|csv))"', t, flags=re.I)
     t = re.sub(r'"(?:\\.|[^"\\])*"', '""', t)
     d = os.path.dirname(p)
     libs = [d] + [x for x in scad_env()["OPENSCADPATH"].split(os.pathsep) if x] + USERLIBS
@@ -2135,6 +2137,10 @@ def selftest():
     out4 = run()
     res.append(("moving an internal hole reports 'same size, shape changed'", "a: " in out4 and "same size, shape changed" in out4))
     res.append(("cache: untouched parts are not re-rendered", "1 rendered" in out4))
+    open(os.path.join(d, "dep_a.stl"), "w").write("solid a\nendsolid a\n")
+    open(os.path.join(d, "dep.scad"), "w").write('r = true;\nimport(r ? "dep_a.stl" : "dep_b.stl");\n')
+    res.append(("deps: a file import() picks by a condition is tracked, so changing it re-renders the part",
+                os.path.join(d, "dep_a.stl") in deps(os.path.join(d, "dep.scad"))))
     f2 = os.path.join(d, "t_v2.scad")
     open(f2, "w").write(open(f).read())
     buf = io.StringIO()

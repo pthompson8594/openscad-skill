@@ -14,6 +14,9 @@ From optimized printer parts that let go of the bed at their small feet:
   so it can be checked or snipped off. Islands that start in mid-air are left
   alone. `printable` now reports how many separate places a part touches the bed.
   On the printer, a spline end housing's 9 separate feet became one.
+- **Fix:** `asm.py` missed a mesh a model picks by a condition or a variable
+  (`import(r ? "a.stl" : "b.stl")`), so changing or adding that file left the
+  old part in the cache. Any quoted mesh or 2D file name in the model now counts.
 
 ## 2.10.0 - 2026-12-16
 
