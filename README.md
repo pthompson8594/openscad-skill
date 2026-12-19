@@ -34,7 +34,8 @@ or design a part that bolts to a scanned one.
   designs a plate that bolts to the scanned part.
 - **Lighter parts:** topology optimization takes the plastic out of a printed
   part where it carries little load, keeps every hole and face exact and the
-  part printable without supports, and measures the result in a slicer.
+  part printable without supports, ties separate feet together on the bed so
+  they can't rock loose, and measures the result in a slicer.
 - **Markup viewer:** review the model in 3D on a computer or phone, pin notes,
   measure and suggest moves. Claude reads every mark and answers it.
 - **Knows what changed:** compares each version with the last, lists what to

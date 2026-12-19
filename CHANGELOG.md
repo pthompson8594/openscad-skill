@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.11.0 - unreleased
+
+From optimized printer parts that let go of the bed at their small feet:
+
+- **Bed ties for optimized parts** (`topopt.py bedtie`, and automatically in
+  `topopt.py run`). When the optimized part touches the bed in several separate
+  places (small feet that rock loose as the nozzle passes), it joins them with
+  thin strips along the bed, 2 mm wide and 3 mm tall by default, by the shortest
+  routes that link every foot. The strips run inside the full part's outline and
+  are cut to it, so they keep its holes and slots open and only fill space the
+  full part had; a strip that has to cross a gap the full part had too is named
+  so it can be checked or snipped off. Islands that start in mid-air are left
+  alone. `printable` now reports how many separate places a part touches the bed.
+  On the printer, a spline end housing's 9 separate feet became one.
+- **Fix:** `asm.py` missed a mesh a model picks by a condition or a variable
+  (`import(r ? "a.stl" : "b.stl")`), so changing or adding that file left the
+  old part in the cache. Any quoted mesh or 2D file name in the model now counts.
+
 ## 2.10.0 - 2026-12-16
 
 From lightening the Z bearing housings and Z motor mounts of a printed IDEX printer:

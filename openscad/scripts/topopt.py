@@ -9,7 +9,11 @@ Usage:  python3 -I topopt.py COMMAND ...   (paths in a spec are relative to the 
   check     SPEC.json STL [STL..] [--h H]   FEA of any STL under the spec's load cases: stiffness at the load,
                                          von Mises (p99, max) and tension across layers -> SPEC_check.json
   printable STL [STL..] [--dir +z]       overhang past 45 deg, flat ceilings, the largest overhang patches,
-                                         islands that start in mid-air (STL in model frame, dir = build direction)
+                                         islands that start in mid-air, separate places it touches the bed
+                                         (STL in model frame, dir = build direction)
+  bedtie    STL [--domain DOMAIN.stl] [--dir +z] [--width 2] [--height 3] [--out TIE.stl]
+                                         thin strips along the bed that join a part's separate feet, cut to the
+                                         domain (union them with the part); run writes OUT_tie.stl by itself
   slice     STL [STL..] [--dir +z] [--ini F] [--perimeters 3] [--infill 25]   PrusaSlicer CLI: grams and time
   --selftest                             gradients, an FEA bar against theory, a small optimization; PASS
 
@@ -18,7 +22,7 @@ pyamg multigrid CG; Langelaar's AM filter (2017) along the build direction, so e
 material directly below it or one voxel over (45 deg). The result is a smooth mask, not the part: OpenSCAD
 intersects it with the exact part, so every bore, groove and face stays exact.
 
-Needs numpy, scipy, trimesh, scikit-image, pyamg, rtree, shapely (installed on first run). Lengths in mm,
+Needs numpy, scipy, trimesh, scikit-image, pyamg, rtree, shapely, and manifold3d for bed ties (installed on first run). Lengths in mm,
 forces in N, E in MPa. Negative values after an option need '=' (--dir=-z).
 """
 import sys, os, json, time, math, argparse, subprocess, shutil, re, tempfile
@@ -463,6 +467,135 @@ def islands(m, dz=0.2, reach=0.45):
         prev = polys
     return out
 
+def _sec_polys(m, z):
+    """Polygons of mesh m (build frame) cut at height z, as one shapely geometry list."""
+    from shapely.ops import unary_union
+    s = m.section(plane_origin=[0, 0, z], plane_normal=[0, 0, 1])
+    if s is None: return []
+    p = s.to_2D(to_2D=np.eye(4)) if hasattr(s, "to_2D") else s.to_planar(to_2D=np.eye(4))
+    if isinstance(p, tuple): p = p[0]
+    u = unary_union(list(p.polygons_full))
+    return [g for g in ([u] if u.geom_type == "Polygon" else list(getattr(u, "geoms", []))) if g.area > 1e-6]
+
+def shadow(m):
+    """m in build frame. Its outline seen from above (union of every face's projection)."""
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+    t = m.triangles[:, :, :2]
+    a = 0.5*np.abs((t[:, 1, 0]-t[:, 0, 0])*(t[:, 2, 1]-t[:, 0, 1]) - (t[:, 2, 0]-t[:, 0, 0])*(t[:, 1, 1]-t[:, 0, 1]))
+    return unary_union([Polygon(q).buffer(0.01) for q in t[a > 1e-6]]).buffer(-0.01)
+
+def bed_patches(m, dz=0.1):
+    """m in build frame. The separate areas where the part touches the bed (section dz above its lowest point)."""
+    return sorted(_sec_polys(m, m.bounds[0, 2] + dz), key=lambda g: -g.area)
+
+def bed_tie(m, domain=None, width=2.0, height=3.0, res=0.25, dz=0.1):
+    """m (the finished part) and domain (the most material it may have) in build frame. When the part touches the
+    bed in more than one place, joins every patch to the others with thin strips along the bed (a minimum spanning
+    tree of shortest routes), routed inside the domain's bed outline (else under the part's shadow), so that the
+    strips only fill space the full part had. Returns (tie mesh in build frame or None, report dict)."""
+    from shapely.geometry import LineString
+    from shapely.ops import unary_union
+    from skimage.graph import MCP_Geometric
+    from skimage.draw import polygon as rasterpoly
+    z0 = m.bounds[0, 2]
+    P = bed_patches(m, dz)
+    rep = dict(patches=[round(g.area, 1) for g in P], ties=[], after=len(P))
+    if len(P) < 2: return None, rep
+    sh = unary_union([shadow(m)] + P)
+    if domain is not None and abs(domain.bounds[0, 2] - z0) < 0.3:
+        allowed = unary_union(_sec_polys(domain, z0 + dz) + P); rep["inside"] = "domain"
+    else:
+        allowed = sh; rep["inside"] = "shadow"
+    region_all = unary_union([allowed, sh])
+    lo = np.array(region_all.bounds[:2]) - 2*res; hi = np.array(region_all.bounds[2:]) + 2*res
+    n = np.ceil((hi - lo)/res).astype(int) + 1
+    def rast(g):
+        G = np.zeros(n[::-1], bool)
+        if g.is_empty: return G
+        for q in ([g] if g.geom_type == "Polygon" else [q for q in g.geoms if q.geom_type == "Polygon"]):
+            for ring, val in [(q.exterior, True)] + [(r, False) for r in q.interiors]:
+                xy = (np.asarray(ring.coords)[:, :2] - lo)/res
+                rr, cc = rasterpoly(xy[:, 1], xy[:, 0], G.shape); G[rr, cc] = val
+        return G
+    A = rast(allowed); core = rast(allowed.buffer(-width/2)); SH = rast(sh)
+    # inside the allowed outline first; under the part's shadow (outside it) only where nothing else joins
+    cost = np.where(core, 1.0, np.where(A, 6.0, np.where(SH, 40.0, np.inf)))
+    cells = []
+    for g in P:
+        c = rast(g.buffer(-min(res, 0.05)) if g.buffer(-min(res, 0.05)).area > 0 else g)
+        if not c.any():
+            cx, cy = ((np.array(g.representative_point().coords[0]) - lo)/res).round().astype(int); c[cy, cx] = True
+        cost[c] = 0.05; cells.append(np.argwhere(c))
+    k = len(P); D = np.full((k, k), np.inf); ends = {}; mcps = []
+    for i in range(k):
+        mcp = MCP_Geometric(cost, fully_connected=True); cc, _ = mcp.find_costs([tuple(x) for x in cells[i]]); mcps.append(mcp)
+        for j in range(k):
+            if j == i: continue
+            v = cc[cells[j][:, 0], cells[j][:, 1]]; a = int(np.argmin(v)); D[i, j] = v[a]; ends[(i, j)] = tuple(cells[j][a])
+    parent = list(range(k))
+    def root(a):
+        while parent[a] != a: a = parent[a]
+        return a
+    edges = sorted((D[i, j], i, j) for i in range(k) for j in range(i+1, k) if np.isfinite(D[i, j]))
+    strips = []
+    for d, i, j in edges:
+        if root(i) == root(j): continue
+        parent[root(i)] = root(j)
+        path = np.array(mcps[i].traceback(ends[(i, j)]), float)
+        xy = path[:, ::-1]*res + lo
+        line = LineString(xy) if len(xy) > 1 else LineString([xy[0], xy[0] + 0.01])
+        strip = line.simplify(res).buffer(width/2, cap_style=2, join_style=2).buffer(0.25)   # 0.25 overlap into each patch
+        strip = strip.intersection(region_all.buffer(0.01))
+        strips.append(strip)
+        out_len = float(line.difference(allowed.buffer(0.05)).length) if rep["inside"] == "domain" else 0.0
+        rep["ties"].append(dict(between=[i, j], length_mm=round(float(line.length), 1), outside_mm=round(out_len, 1),
+                                at=[round(c, 1) for c in line.interpolate(0.5, normalized=True).coords[0]]))
+    if not strips: return None, rep
+    # close slivers between a strip's side and a foot (they leave edges that 4 faces share after the union), but
+    # keep the strips off each foot's own outline except 0.3 mm into it, so nothing above a foot is filled in
+    feet = unary_union(P)
+    st = unary_union(strips)
+    tie = unary_union([st, feet]).buffer(0.15, join_style=2).buffer(-0.15, join_style=2)
+    tie = tie.intersection(st.buffer(0.5, join_style=2)).difference(feet.buffer(-0.3)).intersection(region_all)
+    rep["after"] = len([1 for g in ([unary_union(P + [tie])] if unary_union(P + [tie]).geom_type == "Polygon"
+                                     else unary_union(P + [tie]).geoms)])
+    if rep["inside"] == "domain":
+        # Cut the strips to the full part in 2D, from its outline at a dozen heights up the strip: inside it they keep
+        # 0.05 mm off its faces (no face of a strip lies on a face of the part, which would leave edges shared by more
+        # than two faces) and off any hole or slot that opens within the strip height; across a gap the full part had
+        # too, or under a part of it that starts above the bed, they run whole and 0.3 mm into the solid on each side.
+        secs = [unary_union(_sec_polys(domain, z0 + hz)) for hz in np.linspace(0.05, height - 0.05, 12)]
+        inside = secs[0]
+        for q in secs[1:]: inside = inside.intersection(q)
+        inner = tie.intersection(inside.buffer(-0.05, join_style=2))
+        gap = tie.difference(inside.buffer(0.05, join_style=2))     # outside the full part at some height in the strip
+        gap = unary_union([g for g in getattr(gap, "geoms", [gap]) if g.geom_type == "Polygon" and g.area > 0.3])
+        outer = tie.intersection(gap.buffer(0.35, join_style=2)) if not gap.is_empty else gap
+        tie = unary_union([inner, outer])
+    tie = tie.buffer(-0.02, join_style=2).buffer(0.02, join_style=2)   # pieces that only touch at a corner part
+    rep["tie_area_mm2"] = round(tie.area, 1)
+    # keep the strip tops off any flat face of the part (a step 3 mm up is common): coplanar tops leave bad edges
+    fz = m.triangles_center[np.abs(m.face_normals[:, 2]) > 0.999, 2] - z0
+    for _ in range(20):
+        if not (np.abs(fz - height) < 0.05).any(): break
+        height += 0.1
+    rep["height"] = round(height, 2)
+    meshes = []
+    for q in ([tie] if tie.geom_type == "Polygon" else [g for g in getattr(tie, "geoms", []) if g.geom_type == "Polygon"]):
+        if q.area < 1e-3: continue
+        # 0.02 mm up from the bed: a bottom face on the part's own bed face would leave edges shared by 4 faces
+        # after the union (float32 STL coordinates are never exactly equal); the first layer still takes the strip
+        e = trimesh.creation.extrude_polygon(q, height - 0.02); e.apply_translation([0, 0, z0 + 0.02]); meshes.append(e)
+    if not meshes: return None, rep
+    return (trimesh.util.concatenate(meshes) if len(meshes) > 1 else meshes[0]), rep
+
+def from_build_mesh(m, d):
+    """A build-frame mesh back to model coordinates."""
+    m = m.copy(); v = dir_vec(d)
+    if not np.allclose(v, [0, 0, 1]): m.apply_transform(np.linalg.inv(trimesh.geometry.align_vectors(v, [0, 0, 1])))
+    return m
+
 def from_build(pt_xy_z, d):
     """A point in the build frame back to model coordinates."""
     v = dir_vec(d)
@@ -537,9 +670,33 @@ def cmd_run(a):
                 pts = M.lo + (np.argwhere(g)+0.5)*M.h
                 say(f"  WARNING {g.sum()} {what}: around {pts.mean(0).round(1).tolist()}, z {pts[:, 2].min():.1f}..{pts[:, 2].max():.1f}. "
                     "Give that keep a 45 deg skirt or keel (cone/hull) down to material that is held up.")
+    tie_line = ""
+    bt = spec.get("bed_tie", True)
+    if build_dir(spec.get("print_dir", "+z")) and bt is not False:
+        bt = bt if isinstance(bt, dict) else {}
+        need("manifold3d")
+        dom = M.mesh
+        approx = boolean(dom, m, "^")                       # the part as the mask cuts it (keep shapes as voxels)
+        pd = spec.get("print_dir", "+z")
+        tie, rep = bed_tie(to_build_frame(approx, pd), to_build_frame(dom, pd),
+                           width=float(bt.get("width", 2.0)), height=float(bt.get("height", 3.0)))
+        if tie is not None:
+            from_build_mesh(tie, pd).export(out + "_tie.stl")
+            gap = sum(t["outside_mm"] for t in rep["ties"])
+            say(f"  bed: the part touches the bed in {len(rep['patches'])} separate places; {out}_tie.stl joins them with "
+                f"{len(rep['ties'])} strip(s) {bt.get('width', 2.0)} mm wide and {bt.get('height', 3.0)} mm tall (the bed contact is then "
+                f"{rep['after']} area(s))" + (f"; {gap:.1f} mm of strip crosses a gap the full part had too: check nothing sits there" if gap > 0.2 else ""))
+            tie_line = f' import("{os.path.basename(out)}_tie.stl", convexity=4);'
+        elif len(rep["patches"]) > 1:
+            say(f"  bed: the part touches the bed in {len(rep['patches'])} places and no route inside the part joins them")
     say(f"mask {os.path.basename(out)}_mask.stl: watertight {m.is_watertight}. In OpenSCAD:")
-    say(f'  intersection() {{ part(); union() {{ import("{os.path.basename(out)}_mask.stl", convexity=10); keep(); }} }}')
-    say("  (part() = the exact domain model; keep() = the same keep regions drawn exactly, if any.)")
+    if tie_line:
+        say(f'  union() {{ intersection() {{ part(); union() {{ import("{os.path.basename(out)}_mask.stl", convexity=10); keep(); }} }}{tie_line} }}')
+        say("  (part() = the exact domain model; keep() = the same keep regions drawn exactly, if any. The tie is already cut to the"
+            " domain; rerun `topopt.py bedtie final.stl --domain domain.stl` on the rendered part for the exact strips.)")
+    else:
+        say(f'  intersection() {{ part(); union() {{ import("{os.path.basename(out)}_mask.stl", convexity=10); keep(); }} }}')
+        say("  (part() = the exact domain model; keep() = the same keep regions drawn exactly, if any.)")
     say(f"then: render it, `topopt.py check {os.path.basename(a.spec)} old.stl new.stl`, `topopt.py printable new.stl --dir {spec.get('print_dir', '+z')}`")
 
 def cmd_check(a):
@@ -562,14 +719,49 @@ def cmd_printable(a):
     for p in a.stl:
         m = to_build_frame(trimesh.load(p, force="mesh"), a.dir)
         tot, flat, pat = overhangs(m)
-        isl = islands(m)
+        isl = islands(m); bp = bed_patches(m)
         say(f"{p} (build {a.dir}): overhang past 45 deg {tot:.0f} mm2, flat ceilings {flat:.0f} mm2, "
             f"{len(isl)} island(s) starting in mid-air, volume {m.volume/1000:.1f} cm3")
+        if len(bp) > 1:
+            say(f"  BED: touches the bed in {len(bp)} separate places ({', '.join(f'{g.area:.0f}' for g in bp[:8])} mm2): "
+                f"small feet can rock loose; join them with `topopt.py bedtie {os.path.basename(p)} --dir={a.dir}`")
+        else:
+            say(f"  bed contact: one area, {bp[0].area:.0f} mm2" if bp else "  bed contact: none found")
         for q in pat[:a.top]:
             if q["area_mm2"] < 1: break
             say(f"  overhang {q['area_mm2']:6.1f} mm2 {'flat ' if q['flat'] else 'slope'} at {from_build(q['centre'], a.dir)}")
         for q in isl[:a.top]:
             say(f"  ISLAND at build height {q['z']:.1f} mm, {q['area_mm2']:.1f} mm2, at {from_build(q['at'] + [q['z']], a.dir)}")
+
+def cmd_bedtie(a):
+    need("manifold3d")
+    m = to_build_frame(trimesh.load(a.stl, force="mesh"), a.dir)
+    dom = to_build_frame(trimesh.load(a.domain, force="mesh"), a.dir) if a.domain else None
+    tie, rep = bed_tie(m, dom, width=a.width, height=a.height)
+    say(f"{a.stl} (build {a.dir}): touches the bed in {len(rep['patches'])} place(s) {rep['patches'][:10]} mm2")
+    if tie is None:
+        say("  nothing to join" if len(rep["patches"]) < 2 else "  no route between the patches inside the allowed area")
+        return 0
+    out = a.out or os.path.splitext(a.stl)[0] + "_tie.stl"
+    from_build_mesh(tie, a.dir).export(out)
+    u = boolean(m, tie, "+"); u.merge_vertices()
+    if not u.is_watertight:
+        say("  WARNING: the part with the strips is not a clean solid (edges shared by more than 2 faces): check it in OpenSCAD")
+    for t in rep["ties"]:
+        say(f"  tie {t['length_mm']:5.1f} mm between patches {t['between'][0]} and {t['between'][1]}, middle at "
+            f"{[round(c, 1) for c in from_build(t['at'] + [m.bounds[0, 2]], a.dir)]}" +
+            (f"; {t['outside_mm']} mm of it crosses a gap the full part had too: check nothing sits there, or snip it off"
+             if t.get("outside_mm", 0) > 0.2 else ""))
+    say(f"  -> {out}: strips {a.width} mm wide, {rep.get('height', a.height)} mm tall from the bed, routed inside the "
+        f"{'domain outline' if rep['inside'] == 'domain' else 'part shadow'}; the bed contact is then "
+        f"{rep['after']} area(s), {rep['tie_area_mm2']} mm2 of strip.")
+    say(f'  OpenSCAD: union() {{ part_opt(); import("{os.path.basename(out)}", convexity=4); }}')
+    if rep["inside"] == "domain":
+        say("  (the strips are already cut to the full part, so they keep its holes open; where they stay inside its outline they"
+            " only fill space the full part had and can't foul a mating part. Snip them off after printing or leave them.)")
+    else:
+        say("  (no --domain given: the strips run under the part's shadow; check nothing mates there, or snip them off after printing)")
+    return 0
 
 def cmd_slice(a):
     if not find_slicer():
@@ -586,10 +778,11 @@ def cmd_slice(a):
 
 # ------------------------------------------------------------------ selftest ----------------------
 def boolean(a, b, op="^"):
-    """a AND (^) / OR (+) b with manifold3d (the selftest's stand-in for OpenSCAD)."""
+    """a AND (^) / OR (+) / MINUS (-) b with manifold3d (also the selftest's stand-in for OpenSCAD)."""
+    if not len(a.faces) or not len(b.faces): return a if op in "+-" else trimesh.Trimesh()
     need("manifold3d"); import manifold3d as mf
     mk = lambda m: mf.Manifold(mf.Mesh(vert_properties=np.asarray(m.vertices, np.float32), tri_verts=np.asarray(m.faces, np.uint32)))
-    r = ((mk(a) ^ mk(b)) if op == "^" else (mk(a) + mk(b))).to_mesh()
+    r = {"^": lambda: mk(a) ^ mk(b), "+": lambda: mk(a) + mk(b), "-": lambda: mk(a) - mk(b)}[op]().to_mesh()
     return trimesh.Trimesh(np.asarray(r.vert_properties)[:, :3], np.asarray(r.tri_verts), process=True)
 
 def selftest():
@@ -659,7 +852,24 @@ def selftest():
     tz = to_build_frame(t, "-y"); top = tz.vertices[np.argmax(tz.vertices[:, 2])]
     res.append(("printable: build direction -y turns the part so -y points up", abs(tz.extents[2]-10) < 1e-6
                 and abs(from_build(top, "-y")[1] + 10) < 1e-6))
-    # 5. the slicer, when there is one
+    # 5. bed ties: an arch on two feet is joined along the bed, round a hole, and a floating block is left alone
+    dom = boolean(trimesh.creation.box([40, 10, 14]).apply_translation([15, 0, 7]),
+                  trimesh.creation.cylinder(radius=2, height=40, sections=32).apply_translation([15, 0, 0]), "-")
+    arch = boolean(dom, boolean(trimesh.creation.box([6, 10, 14]).apply_translation([0, 0, 7]),
+                                trimesh.creation.box([6, 10, 14]).apply_translation([30, 0, 7]), "+"), "^")
+    arch = boolean(arch, boolean(dom, trimesh.creation.box([40, 10, 4]).apply_translation([15, 0, 12]), "^"), "+")
+    tie, rep = bed_tie(arch, dom, width=2.0, height=3.0)
+    hole = trimesh.creation.cylinder(radius=2, height=40, sections=32).apply_translation([15, 0, 0])
+    ok = tie is not None and rep["after"] == 1 and len(rep["patches"]) == 2
+    res.append((f"bedtie: two feet joined into one bed area ({len(rep['patches'])} -> {rep['after']}), strips "
+                f"{tie.bounds[1, 2] if tie is not None else '-'} mm tall", ok and abs(tie.bounds[1, 2] - 3.0) < 1e-6 and tie.bounds[0, 2] >= -1e-6))
+    res.append((f"bedtie: the strip goes round a hole in the full part (overlap {boolean(tie, hole, '^').volume if tie is not None else '-'} mm3)",
+                tie is not None and boolean(tie, hole, "^").volume < 1e-3))
+    fl2 = trimesh.util.concatenate([arch, trimesh.creation.box([4, 4, 4]).apply_translation([15, 20, 10])])
+    res.append((f"bedtie: a block floating above the bed is not a bed patch ({len(bed_patches(fl2))} patches)", len(bed_patches(fl2)) == 2))
+    one = trimesh.creation.box([10, 10, 10]).apply_translation([0, 0, 5])
+    res.append(("bedtie: a part on one foot gets no strip", bed_tie(one, None)[0] is None))
+    # 6. the slicer, when there is one
     if find_slicer():
         trimesh.creation.box([20, 20, 20]).apply_translation([0, 0, 10]).export(os.path.join(d, "cube.stl"))
         r = slice_one(os.path.join(d, "cube.stl"), "+z", os.path.join(HERE, "topopt_slicer.ini"), 3, 25)
@@ -682,11 +892,13 @@ def main(argv=None):
     p = s.add_parser("run"); p.add_argument("spec")
     p = s.add_parser("check"); p.add_argument("spec"); p.add_argument("stl", nargs="+"); p.add_argument("--h", type=float)
     p = s.add_parser("printable"); p.add_argument("stl", nargs="+"); p.add_argument("--dir", default="+z"); p.add_argument("--top", type=int, default=6)
+    p = s.add_parser("bedtie"); p.add_argument("stl"); p.add_argument("--domain"); p.add_argument("--dir", default="+z")
+    p.add_argument("--width", type=float, default=2.0); p.add_argument("--height", type=float, default=3.0); p.add_argument("--out")
     p = s.add_parser("slice"); p.add_argument("stl", nargs="+"); p.add_argument("--dir", default="+z"); p.add_argument("--ini")
     p.add_argument("--perimeters", type=int, default=3); p.add_argument("--infill", type=int, default=25)
     a = ap.parse_args(argv)
     if getattr(a, "dir", None): build_dir(a.dir)
-    return {"init": cmd_init, "run": cmd_run, "check": cmd_check, "printable": cmd_printable, "slice": cmd_slice}[a.cmd](a) or 0
+    return {"init": cmd_init, "run": cmd_run, "check": cmd_check, "printable": cmd_printable, "bedtie": cmd_bedtie, "slice": cmd_slice}[a.cmd](a) or 0
 
 if __name__ == "__main__":
     sys.exit(main())
