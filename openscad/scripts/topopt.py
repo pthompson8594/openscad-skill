@@ -552,28 +552,43 @@ def bed_tie(m, domain=None, width=2.0, height=3.0, res=0.25, dz=0.1):
         rep["ties"].append(dict(between=[i, j], length_mm=round(float(line.length), 1), outside_mm=round(out_len, 1),
                                 at=[round(c, 1) for c in line.interpolate(0.5, normalized=True).coords[0]]))
     if not strips: return None, rep
-    tie = unary_union(strips)
+    # close slivers between a strip's side and a foot (they leave edges that 4 faces share after the union), but
+    # keep the strips off each foot's own outline except 0.3 mm into it, so nothing above a foot is filled in
+    feet = unary_union(P)
+    st = unary_union(strips)
+    tie = unary_union([st, feet]).buffer(0.15, join_style=2).buffer(-0.15, join_style=2)
+    tie = tie.intersection(st.buffer(0.5, join_style=2)).difference(feet.buffer(-0.3)).intersection(region_all)
     rep["after"] = len([1 for g in ([unary_union(P + [tie])] if unary_union(P + [tie]).geom_type == "Polygon"
                                      else unary_union(P + [tie]).geoms)])
-    rep["tie_area_mm2"] = round(tie.area, 1)
-    meshes = []
-    for q in ([tie] if tie.geom_type == "Polygon" else [g for g in tie.geoms if g.geom_type == "Polygon"]):
-        if q.area < 1e-3: continue
-        e = trimesh.creation.extrude_polygon(q, height); e.apply_translation([0, 0, z0]); meshes.append(e)
-    tm = trimesh.util.concatenate(meshes) if len(meshes) > 1 else meshes[0]
     if rep["inside"] == "domain":
-        # inside the full part's outline the strips take the full part's shape (its holes and slots stay open);
-        # across a gap the full part had too, the strip is kept whole
-        prism = [trimesh.creation.extrude_polygon(q, height + 2) for q in
-                 ([allowed] if allowed.geom_type == "Polygon" else [g for g in allowed.geoms if g.geom_type == "Polygon"])]
-        for p in prism: p.apply_translation([0, 0, z0 - 1])
-        prism = trimesh.util.concatenate(prism) if len(prism) > 1 else prism[0]
-        inner = boolean(tm, domain, "^"); outer = boolean(tm, prism, "-")
-        if len(outer.faces):   # slivers where a strip end grazes the outline are dropped; strips across real gaps stay
-            keep = [b for b in outer.split(only_watertight=False) if abs(b.volume) > 0.5]
-            outer = trimesh.util.concatenate(keep) if keep else trimesh.Trimesh()
-        tm = boolean(inner, outer, "+") if len(outer.faces) else inner
-    return tm, rep
+        # Cut the strips to the full part in 2D, from its outline at a dozen heights up the strip: inside it they keep
+        # 0.05 mm off its faces (no face of a strip lies on a face of the part, which would leave edges shared by more
+        # than two faces) and off any hole or slot that opens within the strip height; across a gap the full part had
+        # too, or under a part of it that starts above the bed, they run whole and 0.3 mm into the solid on each side.
+        secs = [unary_union(_sec_polys(domain, z0 + hz)) for hz in np.linspace(0.05, height - 0.05, 12)]
+        inside = secs[0]
+        for q in secs[1:]: inside = inside.intersection(q)
+        inner = tie.intersection(inside.buffer(-0.05, join_style=2))
+        gap = tie.difference(inside.buffer(0.05, join_style=2))     # outside the full part at some height in the strip
+        gap = unary_union([g for g in getattr(gap, "geoms", [gap]) if g.geom_type == "Polygon" and g.area > 0.3])
+        outer = tie.intersection(gap.buffer(0.35, join_style=2)) if not gap.is_empty else gap
+        tie = unary_union([inner, outer])
+    tie = tie.buffer(-0.02, join_style=2).buffer(0.02, join_style=2)   # pieces that only touch at a corner part
+    rep["tie_area_mm2"] = round(tie.area, 1)
+    # keep the strip tops off any flat face of the part (a step 3 mm up is common): coplanar tops leave bad edges
+    fz = m.triangles_center[np.abs(m.face_normals[:, 2]) > 0.999, 2] - z0
+    for _ in range(20):
+        if not (np.abs(fz - height) < 0.05).any(): break
+        height += 0.1
+    rep["height"] = round(height, 2)
+    meshes = []
+    for q in ([tie] if tie.geom_type == "Polygon" else [g for g in getattr(tie, "geoms", []) if g.geom_type == "Polygon"]):
+        if q.area < 1e-3: continue
+        # 0.02 mm up from the bed: a bottom face on the part's own bed face would leave edges shared by 4 faces
+        # after the union (float32 STL coordinates are never exactly equal); the first layer still takes the strip
+        e = trimesh.creation.extrude_polygon(q, height - 0.02); e.apply_translation([0, 0, z0 + 0.02]); meshes.append(e)
+    if not meshes: return None, rep
+    return (trimesh.util.concatenate(meshes) if len(meshes) > 1 else meshes[0]), rep
 
 def from_build_mesh(m, d):
     """A build-frame mesh back to model coordinates."""
@@ -729,12 +744,15 @@ def cmd_bedtie(a):
         return 0
     out = a.out or os.path.splitext(a.stl)[0] + "_tie.stl"
     from_build_mesh(tie, a.dir).export(out)
+    u = boolean(m, tie, "+"); u.merge_vertices()
+    if not u.is_watertight:
+        say("  WARNING: the part with the strips is not a clean solid (edges shared by more than 2 faces): check it in OpenSCAD")
     for t in rep["ties"]:
         say(f"  tie {t['length_mm']:5.1f} mm between patches {t['between'][0]} and {t['between'][1]}, middle at "
             f"{[round(c, 1) for c in from_build(t['at'] + [m.bounds[0, 2]], a.dir)]}" +
             (f"; {t['outside_mm']} mm of it crosses a gap the full part had too: check nothing sits there, or snip it off"
              if t.get("outside_mm", 0) > 0.2 else ""))
-    say(f"  -> {out}: strips {a.width} mm wide, {a.height} mm tall from the bed, routed inside the "
+    say(f"  -> {out}: strips {a.width} mm wide, {rep.get('height', a.height)} mm tall from the bed, routed inside the "
         f"{'domain outline' if rep['inside'] == 'domain' else 'part shadow'}; the bed contact is then "
         f"{rep['after']} area(s), {rep['tie_area_mm2']} mm2 of strip.")
     say(f'  OpenSCAD: union() {{ part_opt(); import("{os.path.basename(out)}", convexity=4); }}')
