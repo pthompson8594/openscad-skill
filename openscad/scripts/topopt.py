@@ -569,6 +569,9 @@ def bed_tie(m, domain=None, width=2.0, height=3.0, res=0.25, dz=0.1):
         for p in prism: p.apply_translation([0, 0, z0 - 1])
         prism = trimesh.util.concatenate(prism) if len(prism) > 1 else prism[0]
         inner = boolean(tm, domain, "^"); outer = boolean(tm, prism, "-")
+        if len(outer.faces):   # slivers where a strip end grazes the outline are dropped; strips across real gaps stay
+            keep = [b for b in outer.split(only_watertight=False) if abs(b.volume) > 0.5]
+            outer = trimesh.util.concatenate(keep) if keep else trimesh.Trimesh()
         tm = boolean(inner, outer, "+") if len(outer.faces) else inner
     return tm, rep
 
