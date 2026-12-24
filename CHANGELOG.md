@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.11.0 - unreleased
+## 2.11.0 - 2026-12-24
 
 From checking an IDEX printer whose Z carriage ran into two window screws half
 way up, which the travel check passed because both ends of the move were clear:
