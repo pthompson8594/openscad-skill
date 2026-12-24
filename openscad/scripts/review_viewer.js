@@ -29,6 +29,23 @@ async function loadPart(p){   // download (or take from this device), decode, th
     let r = null;
     try { r = await fetchPart(p, attempt > 0); const g = decode(p, r.buf); if (!r.cached) cache.put(p.hash, r.buf); return {g, cached: r.cached}; }
     catch (e){ if (r && r.cached) cache.del(p.hash); if (attempt) throw e; } } }
+// round faces smooth, real corners sharp: a vertex is split only where the faces round it turn by more than 32 degrees. Triangle
+// order is kept, so picking, snapping and STL downloads see the same shape. Normals are stored in one byte per axis.
+function shadeNormals(g){ const pos = g.attributes.position.array, ix = g.index.array, nt = ix.length/3, nv = pos.length/3, COS = Math.cos(32*Math.PI/180);
+  const fn = new Float32Array(nt*3), fa = new Float32Array(nt);
+  for (let t = 0; t < nt; t++){ const a = ix[3*t]*3, b = ix[3*t+1]*3, c = ix[3*t+2]*3, ux = pos[b]-pos[a], uy = pos[b+1]-pos[a+1], uz = pos[b+2]-pos[a+2], vx = pos[c]-pos[a], vy = pos[c+1]-pos[a+1], vz = pos[c+2]-pos[a+2];
+    const x = uy*vz-uz*vy, y = uz*vx-ux*vz, z = ux*vy-uy*vx, l = Math.hypot(x, y, z); fa[t] = l; if (l){ fn[3*t] = x/l; fn[3*t+1] = y/l; fn[3*t+2] = z/l; } }
+  const start = new Uint32Array(nv+1); for (let i = 0; i < ix.length; i++) start[ix[i]+1]++; for (let i = 0; i < nv; i++) start[i+1] += start[i];
+  const at = start.slice(0, nv), inc = new Uint32Array(ix.length); for (let i = 0; i < ix.length; i++) inc[at[ix[i]]++] = i;
+  const src = [], N = [], out = new Uint32Array(ix.length);
+  for (let v = 0; v < nv; v++){ const cl = [], order = Array.from(inc.subarray(start[v], start[v+1])).sort((p, q) => fa[q/3|0] - fa[p/3|0]);   // biggest face first: it sets the direction
+    for (const c of order){ const t = (c/3|0)*3; let k = cl.find(q => q.x*fn[t] + q.y*fn[t+1] + q.z*fn[t+2] > COS);
+      if (!k){ k = {x: fn[t], y: fn[t+1], z: fn[t+2], sx: 0, sy: 0, sz: 0, i: src.length + cl.length}; cl.push(k); }
+      const w = fa[t/3]; k.sx += fn[t]*w; k.sy += fn[t+1]*w; k.sz += fn[t+2]*w; out[c] = k.i; }
+    for (const k of cl){ src.push(v); const l = Math.hypot(k.sx, k.sy, k.sz) || 1; N.push(k.sx/l*127, k.sy/l*127, k.sz/l*127, 0); } }
+  const P = new Float32Array(src.length*3); src.forEach((v, i) => { P[3*i] = pos[3*v]; P[3*i+1] = pos[3*v+1]; P[3*i+2] = pos[3*v+2]; });
+  g.setAttribute('position', new THREE.BufferAttribute(P, 3)); g.setIndex(new THREE.BufferAttribute(src.length < 65536 ? new Uint16Array(out) : out, 1));
+  g.setAttribute('normal', new THREE.InterleavedBufferAttribute(new THREE.InterleavedBuffer(new Int8Array(N.map(Math.round)), 4), 3, 0, true)); }
 function decode(p, buf){
   let Vq, I;
   if (!(p.nv > 0 && p.ni > 0 && p.ni % 3 === 0 && Array.isArray(p.lo) && Array.isArray(p.sc))) throw new Error('bad part entry');
@@ -39,7 +56,7 @@ function decode(p, buf){
   for (let i = 0; i < p.nv; i++) for (let k = 0; k < 3; k++) pos[i*3+k] = p.lo[k] + Vq[i*4+k]*p.sc[k];
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   g.setIndex(new THREE.BufferAttribute(p.nv < 65536 ? Uint16Array.from(I) : I, 1));
-  g.computeVertexNormals(); g.computeBoundingBox(); return g; }
+  shadeNormals(g); g.computeBoundingBox(); return g; }
 let MAN = null, POSES = null, PREV = null, TITLE = 'Model', SLUG = 'model';
 async function load(){
   await Promise.resolve();   // let the rest of this script set up first
@@ -52,7 +69,10 @@ async function load(){
   document.title = TITLE + ' - markup'; $('ttl').textContent = TITLE;
   $('sub').textContent = (REV ? 'Revision ' + REV + '. ' : '') + 'Units ' + (MAN.units || 'mm') + (MAN.axes ? ', ' + MAN.axes : '') + '. ' + (MAN.note || 'Pin notes, measure, suggest moves: Claude reads every mark.');
   if (MAN.poses){ try { const pj = JSON.parse(await getText(MAN.poses)); const raw = Uint8Array.from(atob(pj.gz), c => c.charCodeAt(0));
-    const b = await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer(); POSES = Object.assign(pj, {M: new Float32Array(b)}); delete POSES.gz; }
+    const b = await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer(); POSES = Object.assign(pj, {M: new Float32Array(b)}); delete POSES.gz; POSES.tracks = [];
+    for (const L of Array.isArray(pj.links) ? pj.links : []){ const zb = Uint8Array.from(atob(L.gz), c => c.charCodeAt(0)), q = new Int32Array(await new Response(new Blob([zb]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()), P = new Float32Array(q.length), n = (L.n + 1)*2;
+      for (let i = 0; i < q.length; i++){ const r = i % n; if (r > 1) q[i] += q[i-2]; P[i] = q[i]/50; }
+      POSES.tracks.push({n: L.n, axes: L.axes, grid: L.grid, plane: L.plane, P}); } }
     catch (e){ POSES = null; poseNote = ' (The pose file could not be read, so poses are off.)'; } }
   if (MAN.previous && Array.isArray(MAN.previous.parts)) PREV = MAN.previous;
   let done = 0, fromDevice = 0, got = 0; const queue = [...PARTS], failed = [];
@@ -76,43 +96,51 @@ const GROUND = typeof MAN.ground === 'string' ? MAN.ground : (byIdPre('hw_ground
 function byIdPre(id){ return PARTS.some(p => p.id === id); }
 // ---------- scene: world = model coordinates, mm, Z up ----------
 THREE.Object3D.DefaultUp.set(0, 0, 1);
-const renderer = new THREE.WebGLRenderer({antialias: true});
+const renderer = new THREE.WebGLRenderer({antialias: true, alpha: true, powerPreference: 'high-performance'});
+renderer.outputEncoding = THREE.sRGBEncoding;
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.localClippingEnabled = true;
 stage.prepend(renderer.domElement); const cv = renderer.domElement;
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(40, 1, 1, 5000); camera.up.set(0, 0, 1);
-scene.add(new THREE.HemisphereLight(0xffffff, 0x667788, 0.75));
-const sun = new THREE.DirectionalLight(0xffffff, 0.7); sun.position.set(1.5, -1, 2); scene.add(sun);
+// workshop light: soft sky and floor bounce, a key light over your left shoulder and a cool rim from behind; key and rim follow the view, so no side is ever dark
+scene.add(new THREE.HemisphereLight(0xffffff, 0x8a8f98, 0.62));
+const key = new THREE.DirectionalLight(0xfff6ea, 0.62), rim = new THREE.DirectionalLight(0xcfe0ff, 0.28);
+key.position.set(-0.7, 0.9, 1); rim.position.set(0.9, 0.35, -0.9); camera.add(key, rim, key.target, rim.target); key.target.position.set(0, 0, 0); scene.add(camera);
 const overlay = new THREE.Group(), temp = new THREE.Group(); scene.add(overlay, temp);
+const startAs = p => ['ghost', 'outline', 'hidden'].includes(p.show) ? p.show : 'solid';   // windows start see-through
 const meshes = [], byId = {}, DISP = {};
 const clip = new THREE.Plane(new THREE.Vector3(1, 0, 0), 0);
 const box = new THREE.Box3();
 for (const p of PARTS){
   const g = p.geo;
-  const mat = new THREE.MeshStandardMaterial({color: p.color, metalness: 0.15, roughness: 0.6, flatShading: true, side: THREE.DoubleSide});
+  const mat = new THREE.MeshStandardMaterial({color: new THREE.Color(p.color).convertSRGBToLinear(), metalness: p.hw ? 0.25 : 0.05, roughness: p.hw ? 0.42 : 0.68, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1});
   const m = new THREE.Mesh(g, mat); m.userData = p; m.matrixAutoUpdate = false; scene.add(m); meshes.push(m); byId[p.id] = m;
-  DISP[p.id] = 'solid'; if (p.id !== GROUND) box.union(g.boundingBox);
+  DISP[p.id] = startAs(p); if (p.id !== GROUND) box.union(g.boundingBox);
 }
 let planes = [];
 function makeEdges(m, small){ if (m.userData.edges) return m.userData.edges;
   const eg = new THREE.EdgesGeometry(m.geometry, 30); m.userData.feat = eg.attributes.position.array;
-  const e = new THREE.LineSegments(eg, new THREE.LineBasicMaterial({color: 0x222222, transparent: true, opacity: 0.3, clippingPlanes: planes}));
+  const e = new THREE.LineSegments(eg, new THREE.LineBasicMaterial({color: 0x11161c, transparent: true, opacity: 0.6, clippingPlanes: planes}));
   m.add(e); m.userData.edges = e; m.userData.smallEdges = !!small; return e; }
 // outline edges on small parts, built a few at a time after the model shows
-{ const todo = meshes.filter(m => m.userData.id !== GROUND && (m.userData.ni || 0)/3 < 20000);
+{ const todo = meshes.filter(m => m.userData.id !== GROUND && (m.userData.ni || 0)/3 < 60000);
   const step = () => { const t0 = performance.now(); while (todo.length && performance.now() - t0 < 12){ const m = todo.shift(); makeEdges(m, true); setDisp(m.userData.id, DISP[m.userData.id]); }
     dirty = true; if (todo.length) setTimeout(step, 30); };
   setTimeout(step, 200); }
 const disposeAll = g => { while (g.children.length){ const o = g.children[0]; g.remove(o); if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); } };
 const centre = box.getCenter(new THREE.Vector3()), size = box.getSize(new THREE.Vector3()).length();
 camera.near = size/2000; camera.far = size*20; camera.updateProjectionMatrix();
+// floor grid just under the model, squares of a round size; it fades out, never picks, and hides when you look from below
+const gstep = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000].find(v => size/v < 26) || 1000, gn = 24;
+const grid = new THREE.GridHelper(gstep*gn, gn, 0x7d8a99, 0x7d8a99); grid.rotation.x = Math.PI/2; grid.material.transparent = true; grid.material.opacity = 0.28; grid.material.depthWrite = false;
+grid.position.set(Math.round(centre.x/gstep)*gstep, Math.round(centre.y/gstep)*gstep, box.min.z - size*0.002); if (!byId[GROUND]) scene.add(grid);
 const target = centre.clone();
 let yaw = -2.3, pitch = 0.45, dist = size*1.15;
 function fitDist(){ const fv = camera.fov*Math.PI/180, fh = 2*Math.atan(Math.tan(fv/2)*Math.max(camera.aspect, 0.2)); return size/2/Math.sin(Math.min(fv, fh)/2)*1.02; }
-function setBg(){ renderer.setClearColor(getComputedStyle(stage).backgroundColor); dirty = true; }
+function setBg(){ renderer.setClearColor(0x000000, 0); dirty = true; }   // the stage's own CSS gradient shows through
 setBg(); new MutationObserver(setBg).observe(document.documentElement, {attributes: true, attributeFilter: ['data-theme']});
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', setBg);
-function place(){ camera.position.set(target.x + dist*Math.cos(pitch)*Math.cos(yaw), target.y + dist*Math.cos(pitch)*Math.sin(yaw), target.z + dist*Math.sin(pitch)); camera.lookAt(target); camera.updateMatrixWorld(); }
+function place(){ camera.position.set(target.x + dist*Math.cos(pitch)*Math.cos(yaw), target.y + dist*Math.cos(pitch)*Math.sin(yaw), target.z + dist*Math.sin(pitch)); camera.lookAt(target); camera.updateMatrixWorld(); grid.visible = camera.position.z > grid.position.z; }
 function resize(){ const w = stage.clientWidth, h = stage.clientHeight; renderer.setSize(w, h, false); camera.aspect = w/Math.max(h, 1); camera.updateProjectionMatrix(); }
 const ro = new ResizeObserver(resize); ro.observe(stage);
 $('reset').onclick = () => { yaw = -2.3; pitch = 0.45; dist = fitDist(); target.copy(centre); dirty = true; };
@@ -152,9 +180,38 @@ function moveMatrix(delta, rot, pivot){ const pv = new THREE.Vector3(...(pivot |
   const R = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(...(rot || [0, 0, 0]).map(D2R), 'XYZ'));
   return new THREE.Matrix4().makeTranslation(pv.x+delta[0], pv.y+delta[1], pv.z+delta[2]).multiply(R).multiply(new THREE.Matrix4().makeTranslation(-pv.x, -pv.y, -pv.z)); }
 let frame = 0, playing = false, playLo = 0, playHi = 1;
+// live axes: null = the frame on the pose slider; else one value per axis slider, and every body is worked out from them
+const LIVE = POSES && Array.isArray(POSES.live) ? POSES.live.filter(a => a && Number.isInteger(a.b) && a.b >= 0 && a.b < POSES.nb && (a.kind === 't' || a.kind === 'r') && [0, 1, 2].includes(a.k) && Number.isFinite(a.lo) && Number.isFinite(a.hi)) : [];
+let live = null;
+const curPose = () => live ? {live: live.slice()} : frame;
+const poseOf = m => !m.pose ? 0 : (Array.isArray(m.pose.live) && LIVE.length && m.pose.live.length === LIVE.length ? {live: m.pose.live} : (Number.isFinite(m.pose.frame) ? m.pose.frame : 0));
+const samePose = m => { const a = poseOf(m); return typeof a === 'number' ? !live && a === Math.round(frame) : !!live && a.live.every((v, i) => Math.abs(v - live[i]) < 0.01); };
+const atOf = a => Number.isFinite(a.at) ? a.at : 0;   // the machine's own number for the modelled position
+const liveLabel = () => LIVE.map((a, i) => live && Math.abs(live[i]) > 0.005 ? a.label + ' ' + (atOf(a) ? '' : live[i] > 0 ? '+' : '') + r2(live[i] + atOf(a)) + (a.kind === 'r' ? '\u00b0' : ' mm') : '').filter(Boolean).join(', ') || 'rest';
+const poseRec = () => !POSES ? undefined : live ? {frame: 0, live: live.map(r2), label: liveLabel()} : {frame: Math.round(frame), label: poseLabel(Math.round(frame))};
+function liveBody(b, vals){ const M = new THREE.Matrix4(), tr = (x, y, z) => new THREE.Matrix4().makeTranslation(x, y, z);   // tilts about the pivot in OpenSCAD's order, as the frames do
+  LIVE.forEach((a, i) => { if (a.b !== b || !vals[i]) return; const v = [0, 0, 0];
+    if (a.kind === 't'){ v[a.k] = vals[i]; M.premultiply(tr(...v)); }
+    else { const p = a.piv || [0, 0, 0]; v[a.k] = 1; M.premultiply(tr(-p[0], -p[1], -p[2])).premultiply(new THREE.Matrix4().makeRotationAxis(new THREE.Vector3(...v), D2R(vals[i]))).premultiply(tr(...p)); } });
+  return M; }
+// chains and hoses: a row of points over one or two axes; each part is the link between two neighbours and turns with them
+const LINKS = POSES && Array.isArray(POSES.tracks) ? POSES.tracks : [];
+let rowKey = [], rowVal = [], rowRest = [];
+function linkRow(L, vals){ const n = L.n + 1, P = L.P, out = new Float64Array(n*2), cell = i => { const g = L.grid[i], v = Math.min(Math.max(vals[L.axes[i]] || 0, g[0]), g[g.length-1]); let a = 0; while (a < g.length - 2 && g[a+1] < v) a++; return [a, (v - g[a])/(g[a+1] - g[a])]; };
+  const [i, t] = cell(0), two = L.axes.length === 2, [j, w] = two ? cell(1) : [0, 0], nj = two ? L.grid[1].length : 1, at = (a, b, q) => P[(a*nj + b)*n*2 + q];
+  for (let q = 0; q < n*2; q++){ const lo = (1-t)*at(i, j, q) + t*at(i+1, j, q); out[q] = two ? (1-w)*lo + w*((1-t)*at(i, j+1, q) + t*at(i+1, j+1, q)) : lo; }
+  return out; }
+function linkMatrix(p, vals){ const [li, k] = p.link, L = LINKS[li], key = L.axes.map(a => vals[a] || 0).join();
+  if (!rowRest[li]) rowRest[li] = linkRow(L, []); if (rowKey[li] !== key){ rowKey[li] = key; rowVal[li] = linkRow(L, vals); }
+  const mid = r => [(r[2*k] + r[2*k+2])/2, (r[2*k+1] + r[2*k+3])/2, Math.atan2(r[2*k+3] - r[2*k+1], r[2*k+2] - r[2*k])], [u0, v0, a0] = mid(rowRest[li]), [u1, v1, a1] = mid(rowVal[li]);
+  const c = Math.cos(a1-a0), s = Math.sin(a1-a0), du = u1 - (c*u0 - s*v0), dv = v1 - (s*u0 + c*v0), M = new THREE.Matrix4();
+  return L.plane === 'yz' ? M.set(1,0,0,0, 0,c,-s,du, 0,s,c,dv, 0,0,0,1) : L.plane === 'xz' ? M.set(c,0,-s,du, 0,1,0,0, s,0,c,dv, 0,0,0,1) : M.set(c,-s,0,du, s,c,0,dv, 0,0,1,0, 0,0,0,1); }
 const bodiesOf = p => (Array.isArray(p.bodies) ? p.bodies : (p.body >= 0 ? [p.body] : [])).filter(b => Number.isInteger(b) && b >= 0 && POSES && b < POSES.nb);
-function poseMatrix(id){ return poseMatrixAt(id, frame); }
+function poseMatrix(id){ return poseMatrixAt(id, curPose()); }
 function poseMatrixAt(id, fr){ const p = byId[id] && byId[id].userData; const M = new THREE.Matrix4(); if (!POSES || !p) return M;
+  let vals = typeof fr === 'object' ? fr.live : null;
+  if (!vals && LIVE.length && Array.isArray(POSES.lv) && POSES.lv.length === POSES.nf){ const f0 = Math.max(0, Math.min(POSES.nf - 1, Math.floor(fr))), f1 = Math.min(POSES.nf - 1, f0 + 1), t = Math.max(0, Math.min(1, fr - f0)); vals = POSES.lv[f0].map((v, i) => v*(1-t) + POSES.lv[f1][i]*t); }
+  if (vals){ if (Array.isArray(p.link) && LINKS[p.link[0]]) M.copy(linkMatrix(p, vals)); for (const b of bodiesOf(p)) M.premultiply(liveBody(b, vals)); return M; }
   const f0 = Math.max(0, Math.min(POSES.nf - 1, Math.floor(fr))), f1 = Math.min(POSES.nf - 1, f0 + 1), t = Math.max(0, Math.min(1, fr - f0)), A = POSES.M;
   for (const b of bodiesOf(p)){ const o0 = (f0*POSES.nb + b)*12, o1 = (f1*POSES.nb + b)*12, v = k => A[o0+k]*(1-t) + A[o1+k]*t;   // blend between whole frames
     M.premultiply(new THREE.Matrix4().set(v(0), v(1), v(2), v(3), v(4), v(5), v(6), v(7), v(8), v(9), v(10), v(11), 0, 0, 0, 1)); }
@@ -163,8 +220,8 @@ function poseMatrixAt(id, fr){ const p = byId[id] && byId[id].userData; const M 
 // frame, so the part keeps the same place on its moving body at every other pose
 function bodyMove(id, m, fr){ const Mw = moveMatrix(m.delta, m.rot, m.pivot), P0 = poseMatrixAt(id, fr); return P0.clone().invert().multiply(Mw).multiply(P0); }
 function partMatrix(id, withPending, inclMoves = showChanges){ const B = new THREE.Matrix4();
-  if (inclMoves) for (const m of marks) if (m.type === 'move' && (m.parts || [m.part]).includes(id)) B.premultiply(bodyMove(id, m, m.pose && Number.isFinite(m.pose.frame) ? m.pose.frame : 0));
-  if (withPending && pending && pending.type === 'move' && pending.parts.includes(id)) B.premultiply(bodyMove(id, pending, frame));
+  if (inclMoves) for (const m of marks) if (m.type === 'move' && (m.parts || [m.part]).includes(id)) B.premultiply(bodyMove(id, m, poseOf(m)));
+  if (withPending && pending && pending.type === 'move' && pending.parts.includes(id)) B.premultiply(bodyMove(id, pending, curPose()));
   return poseMatrix(id).multiply(B); }
 function dispMatrix(id){ const ex = (byId[id] && byId[id].userData.ex) || [0, 0, 0];
   return new THREE.Matrix4().makeTranslation(ex[0]*explode, ex[1]*explode, ex[2]*explode).multiply(partMatrix(id, true)); }
@@ -182,7 +239,7 @@ function setDisp(id, md){ const m = byId[id]; if (!m) return; DISP[id] = md; con
   if (md === 'outline') makeEdges(m, false);
   const e = m.userData.edges;
   if (e){ e.visible = !m.userData._vhide && (md === 'outline' || (md !== 'hidden' && m.userData.smallEdges));
-    e.material.color.set(md === 'outline' ? m.userData.color : 0x222222); e.material.opacity = md === 'outline' ? 0.9 : (md === 'ghost' ? 0.15 : 0.3); }
+    e.material.color.set(md === 'outline' ? m.userData.color : 0x11161c); if (md === 'outline') e.material.color.convertSRGBToLinear(); e.material.opacity = md === 'outline' ? 0.9 : (md === 'ghost' ? 0.28 : 0.6); }
   if (m.userData._sel) m.userData._sel.value = md; }
 
 // ---------- picking ----------
@@ -257,7 +314,7 @@ function setMode(m){ endGizmo(); mode = m; if (m !== 'view' && playing){ playing
   $('snapwrap').hidden = !(m === 'measure' || m === 'gap'); $('ex').disabled = m === 'measure' || m === 'gap' || m === 'move'; }
 for (const k of ['view', 'pin', 'measure', 'gap', 'move']) $('m-'+k).onclick = () => setMode(k);
 const tempLabels = [];
-function clearTemp(){ disposeAll(temp); tempLabels.length = 0; applyOffsets(); }
+function clearTemp(){ pendAt = null; pendPin.hidden = true; disposeAll(temp); tempLabels.length = 0; applyOffsets(); }
 function dot(at, color, g){ dirty = true; const s = new THREE.Mesh(new THREE.SphereGeometry(size*0.004, 12, 8), new THREE.MeshBasicMaterial({color, depthTest: false})); s.renderOrder = 6; s.position.copy(at.isVector3 ? at : V(at)); (g || temp).add(s); }
 function line(a, b, color, g){ dirty = true; const geo = new THREE.BufferGeometry().setFromPoints([a.isVector3 ? a : V(a), b.isVector3 ? b : V(b)]); const l = new THREE.Line(geo, new THREE.LineBasicMaterial({color, depthTest: false})); l.renderOrder = 5; (g || temp).add(l); }
 
@@ -285,8 +342,8 @@ function tap(x, y){
   if (mode !== 'measure' && mode !== 'gap' && !$('sheet').hidden){ hint.textContent = 'Save or cancel the open note first.'; return; }
   const dropped = (mode === 'measure' || mode === 'gap') && !$('sheet').hidden && pending;
   const h = pick(x, y); if (!h){ hint.textContent = 'Nothing there - tap on the model.'; return; }
-  const poseNow = POSES ? {frame: Math.round(frame), label: poseLabel(Math.round(frame))} : undefined;
-  if (mode === 'pin'){ clearTemp(); dot(h.world, 0xd62f1f); pending = {type: 'pin', part: h.part, at: h.at, shown: h.shown, normal: h.normal, tags: [], withChanges: showChanges, pose: poseNow}; if (h.touching.length) pending.touching = h.touching;
+  const poseNow = poseRec();
+  if (mode === 'pin'){ clearTemp(); pendAt = h.world.clone ? h.world.clone() : V(h.world); fillPin(pendPin, YOU, '\u2026'); pendPin.hidden = false; pending = {type: 'pin', part: h.part, at: h.at, shown: h.shown, normal: h.normal, tags: [], withChanges: showChanges, pose: poseNow}; if (h.touching.length) pending.touching = h.touching;
     openSheet('Pin note on ' + h.label, 'At ' + fmt(h.shown) + ' mm'); onChips(h); tagChips(); }
   else if (mode === 'measure'){
     if (!pA){ clearTemp(); closeSheet(); pending = null; pA = h; dot(h.world, 0xd62f1f); hint.textContent = (dropped ? 'Started a new measurement (the unsaved one was dropped). ' : '') + 'Measure: first point on ' + h.label + ' ' + fmt(h.shown) + snapTxt(h) + '. Tap the second point.'; return; }
@@ -323,7 +380,7 @@ function tagChips(){ const box = $('sh-tags'); box.textContent = ''; box.hidden 
 let base = null;
 function startGizmo(h){ clearTemp(); const ks = kids(h.part);
   const bb = h.mesh.geometry.boundingBox.clone().applyMatrix4(partMatrix(h.part, false)); const c = bb.getCenter(new THREE.Vector3());
-  pending = {type: 'move', part: h.part, parts: [h.part, ...ks], delta: [0, 0, 0], rot: [0, 0, 0], pivot: c.toArray().map(r2), pose: POSES ? {frame: Math.round(frame), label: poseLabel(Math.round(frame))} : undefined};
+  pending = {type: 'move', part: h.part, parts: [h.part, ...ks], delta: [0, 0, 0], rot: [0, 0, 0], pivot: c.toArray().map(r2), pose: poseRec()};
   proxy.position.copy(c); proxy.rotation.set(0, 0, 0); proxy.updateMatrixWorld(); base = c.clone();
   if (tc){ tc.attach(proxy); setGizmo('translate'); snapOn(); }
   syncFields();
@@ -361,7 +418,7 @@ $('sheet').addEventListener('submit', async e => { e.preventDefault(); if (!pend
   if (m.type === 'move'){ if (!m.delta.some(v => v) && !m.rot.some(v => v)){ $('sh-what').textContent = 'Drag the gizmo or type a value first.'; return; } if (!m.rot.some(v => v)) delete m.rot; }
   if (m.tags && !m.tags.length) delete m.tags;
   if (photoId) m.photo = photoId;
-  if (!m.pose && POSES) m.pose = {frame: Math.round(frame), label: poseLabel(Math.round(frame))};
+  if (!m.pose && POSES) m.pose = poseRec();
   if (!m.pose) delete m.pose;
   m.text = $('note').value.trim(); m.author = 'you'; m.rev = REV; m.created = Date.now(); m.status = 'open';
   m.n = marks.reduce((a, b) => Math.max(a, b.n || 0), 0) + 1;   // shown number; two devices saving at once can share one
@@ -378,7 +435,7 @@ function cleanMark(raw, id){ const d = raw && typeof raw === 'object' ? raw : {}
     created: Number.isFinite(+d.created) ? +d.created : 0, rev: str(d.rev), tags: strs(d.tags), reply: str(d.reply),
     replies: Array.isArray(d.replies) ? d.replies.filter(r => r && typeof r === 'object' && typeof r.text === 'string').map(r => ({author: r.author === 'you' ? 'you' : 'claude', text: r.text, at: +r.at || 0})) : []};
   if (typeof d.photo === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(d.photo)) m.photo = d.photo;
-  if (d.pose && typeof d.pose === 'object' && Number.isInteger(d.pose.frame) && d.pose.frame >= 0) m.pose = {frame: d.pose.frame, label: str(d.pose.label)};
+  if (d.pose && typeof d.pose === 'object' && Number.isInteger(d.pose.frame) && d.pose.frame >= 0) { m.pose = {frame: d.pose.frame, label: str(d.pose.label)}; if (Array.isArray(d.pose.live) && d.pose.live.length <= 60 && d.pose.live.every(Number.isFinite)) m.pose.live = d.pose.live.slice(); }
   const vw = d.view; if (vw && typeof vw === 'object' && vw.up === 'z' && [vw.yaw, vw.pitch, vw.dist].every(Number.isFinite) && vw.dist > 0 && isV3(vw.target)) m.view = {yaw: vw.yaw, pitch: vw.pitch, dist: vw.dist, target: vw.target, up: 'z'};
   const end = e => e && typeof e === 'object' && typeof e.part === 'string' && isV3(e.at) ? {part: e.part, at: e.at, shown: isV3(e.shown) ? e.shown : null, dia: Number.isFinite(e.dia) ? e.dia : undefined, snap: str(e.snap) || undefined} : null;
   if (m.type === 'pin'){ if (typeof d.part !== 'string' || !isV3(d.at)) return bad('a note without a place'); m.part = d.part; m.at = d.at; if (isV3(d.shown)) m.shown = d.shown; m.touching = strs(d.touching); }
@@ -401,15 +458,20 @@ function anchorRaw(m){ if (m.type === 'bad') return null;
   if (m.type === 'move'){ const mesh = byId[m.part]; if (!mesh) return null; const c = mesh.geometry.boundingBox.getCenter(new THREE.Vector3()); return dispOf(m.part, c.toArray()); }
   if (m.author === 'claude' && m.at) return m.part ? dispOf(m.part, m.at) : m.at;
   return m.at ? (m.part ? dispOf(m.part, m.at) : m.at) : null; }
+// a pin is a speech bubble with the initial of who wrote it and the mark's number; the one being written shows straight away
+const YOU = typeof MAN.you === 'string' && MAN.you.trim() ? [...MAN.you.trim()][0].toUpperCase() : '';
+function fillPin(e, who, n){ e.replaceChildren(); if (who){ e.append(el('b', null, who), el('i', null, n)); e.classList.add('who'); } else e.textContent = n; }
+const pendPin = document.createElement('div'); pendPin.className = 'pin new'; pendPin.hidden = true; stage.appendChild(pendPin);
+let pendAt = null;
 function drawMarks(){ for (const el of pinEls.values()) el.remove(); pinEls.clear();
   for (const m of marks){
-    const el = document.createElement('button'); el.className = 'pin' + (m.author === 'claude' ? ' claude' : '') + (m.status === 'done' ? ' done' : ''); el.textContent = m.n || '?';
+    const el = document.createElement('button'); el.className = 'pin' + (m.author === 'claude' ? ' claude' : '') + (m.status === 'done' ? ' done' : ''); fillPin(el, m.author === 'claude' ? 'C' : YOU, m.n || '?');
     el.title = m.text || m.type; el.onclick = () => focusMark(m); stage.appendChild(el); pinEls.set(m.id, el); }
   drawLines(); }
 function drawLines(){ disposeAll(overlay); markLabels.length = 0; dirty = true;
   for (const m of marks){ try {
     if ((m.type === 'measure' || m.type === 'gap') && m.a && m.b){ const a = dispOf(m.a.part, m.a.at), b = dispOf(m.b.part, m.b.at); if (a && b) line(a, b, 0xd62f1f, overlay); }
-    if (m.type === 'move' && m.pivot && m.delta.some(v => v) && (!m.pose || m.pose.frame === Math.round(frame))) line(m.pivot, m.pivot.map((v, i) => v + m.delta[i]), 0x1f5fbf, overlay);
+    if (m.type === 'move' && m.pivot && m.delta.some(v => v) && (!m.pose || samePose(m))) line(m.pivot, m.pivot.map((v, i) => v + m.delta[i]), 0x1f5fbf, overlay);
     if (m.author === 'claude'){
       if (Array.isArray(m.at) && +m.radius > 0){ const s = new THREE.Mesh(new THREE.SphereGeometry(+m.radius, 24, 16), new THREE.MeshBasicMaterial({color: 0x1f5fbf, transparent: true, opacity: 0.25, depthTest: false})); s.renderOrder = 4; s.position.set(...m.at); overlay.add(s); }
       if (Array.isArray(m.at) && Array.isArray(m.to)){ line(m.at, m.to, 0x1f5fbf, overlay); dot(m.at, 0x1f5fbf, overlay); dot(m.to, 0x1f5fbf, overlay);
@@ -426,11 +488,12 @@ function tick(){ requestAnimationFrame(tick); const now = performance.now(), dt 
   const k = yaw + ',' + pitch + ',' + dist + ',' + target.x + ',' + target.y + ',' + target.z + ',' + stage.clientWidth + ',' + stage.clientHeight;
   if (!dirty && k === camKey) return;   // nothing changed: no redraw (saves battery)
   dirty = false; camKey = k; place(); renderer.render(scene, camera);
+  if (pendAt) project(pendAt, pendPin);
   for (const m of marks){ const el = pinEls.get(m.id), a = anchor(m); if (el && a) project(a, el); else if (el) el.style.display = 'none'; }
   const all = [...tempLabels, ...markLabels];
   while (labEls.length < all.length){ const d = document.createElement('div'); d.className = 'mlabel'; stage.appendChild(d); labEls.push(d); }
   labEls.forEach((d, i) => { if (i < all.length){ d.textContent = all[i].text; d.className = 'mlabel' + (all[i].claude ? ' claude' : ''); project(all[i].at, d); } else d.style.display = 'none'; }); }
-function focusMark(m){ dirty = true; if (m.pose && POSES && typeof m.pose.frame === 'number' && !poseLocked()){ playing = false; $('pplay').setAttribute('aria-pressed', 'false'); $('pplay').textContent = 'Play'; setFrame(m.pose.frame); }
+function focusMark(m){ dirty = true; if (m.pose && POSES && typeof m.pose.frame === 'number' && !poseLocked()){ playing = false; $('pplay').setAttribute('aria-pressed', 'false'); $('pplay').textContent = 'Play'; { const q = poseOf(m); if (typeof q === 'object') setLive(q.live); else setFrame(q); } }
   if (m.view && m.view.up === 'z'){ yaw = m.view.yaw; pitch = m.view.pitch; dist = m.view.dist; target.set(...m.view.target); }
   else { const a = anchor(m); if (a){ target.set(...a); dist = Math.min(dist, size*0.35); } }
   const li = document.querySelector('[data-id="' + CSS.escape(m.id) + '"]'); if (li) li.scrollIntoView({block: 'nearest'}); }
@@ -445,7 +508,7 @@ function summaryRaw(m){
   if (m.type === 'move'){ const s = (m.parts || [m.part]).map(label).join(' + '); const p = []; if (m.delta.some(v => v)) p.push('move ' + fmt(m.delta) + ' mm'); if (m.rot && m.rot.some(v => v)) p.push('turn ' + fmt(m.rot) + '°'); return s + ': ' + (p.join(', ') || 'no move given'); }
   if (m.type === 'note') return (m.label ? m.label + ' - ' : '') + (m.part ? 'on ' + label(m.part) : 'note from Claude');
   return m.part ? label(m.part) : ''; }
-const withPose = (m, txt) => txt + (m.pose && m.pose.frame ? ' - at ' + m.pose.label : '');
+const withPose = (m, txt) => txt + (m.pose && (m.pose.frame || m.pose.live) ? ' - at ' + m.pose.label : '');
 const KIND = {pin: 'Note', measure: 'Measure', gap: 'Gap', move: 'Move', note: 'Claude', bad: 'Unreadable'};
 const el = (tag, cls, txt) => { const e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; };
 const drafts = new Map();   // reply text being typed, kept across list refreshes
@@ -458,13 +521,13 @@ function renderItem(ul, m){ { const li = el('li', (m.author === 'claude' ? 'clau
     if (m.text) li.append(el('div', null, m.text));
     if (typeof m.photo === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(m.photo)){ const im = el('img'); im.alt = 'Photo on mark ' + m.n; im.src = '/_blob/' + m.photo; im.onerror = () => im.remove(); li.append(im); }
     if (m.reply) li.append(el('div', 'reply', 'Claude: ' + m.reply));
-    for (const r of m.replies) li.append(el('div', 'reply' + (r.author === 'you' ? ' you' : ''), (r.author === 'you' ? 'You: ' : 'Claude: ') + r.text));
+    for (const r of m.replies || []) li.append(el('div', 'reply' + (r.author === 'you' ? ' you' : ''), (r.author === 'you' ? 'You: ' : 'Claude: ') + r.text));
     const acts = el('div', 'acts');
     const bs = el('button', null, 'Show'); bs.onclick = () => focusMark(m);
     const bd = el('button', null, m.status === 'done' ? 'Reopen' : 'Resolve'); bd.onclick = () => updateMark(m, {status: m.status === 'done' ? 'open' : 'done'});
     const openReply = focus => { if (li.querySelector('textarea')) return; const ta = el('textarea'); ta.setAttribute('aria-label', 'Reply'); ta.value = drafts.get(m.id) || '';
       ta.oninput = () => drafts.set(m.id, ta.value); const ok = el('button', null, 'Send'); ok.className = 'send';
-      ok.onclick = () => { const t = ta.value.trim(); if (!t) return; drafts.delete(m.id); updateMark(m, {replies: [...m.replies, {author: 'you', text: t, at: Date.now()}]}); };
+      ok.onclick = () => { const t = ta.value.trim(); if (!t) return; drafts.delete(m.id); updateMark(m, {replies: [...(m.replies || []), {author: 'you', text: t, at: Date.now()}]}); };
       li.append(ta, ok); if (focus) ta.focus(); };
     const br = el('button', null, 'Reply'); br.onclick = () => openReply(true);
     const bx = el('button', 'del', 'Delete'); let armed = null;
@@ -484,7 +547,7 @@ function cut(){ const a = $('ca').value; $('cs').disabled = !a; $('cf').disabled
   else hint.textContent = HINTS[mode];
   for (const m of meshes){ m.material.clippingPlanes = planes; m.material.needsUpdate = true; if (m.userData.edges){ m.userData.edges.material.clippingPlanes = planes; m.userData.edges.material.needsUpdate = true; } } }
 $('ca').onchange = cut; $('cs').oninput = cut; $('cf').onclick = () => { $('cf').setAttribute('aria-pressed', String($('cf').getAttribute('aria-pressed') !== 'true')); cut(); };
-$('v-reset').onclick = () => { $('ex').value = 0; explode = 0; $('ca').value = ''; cut(); for (const m of meshes) setDisp(m.userData.id, 'solid'); applyOffsets(); drawMarks(); $('reset').onclick(); hint.textContent = HINTS[mode]; };
+$('v-reset').onclick = () => { $('ex').value = 0; explode = 0; $('ca').value = ''; cut(); for (const m of meshes) setDisp(m.userData.id, startAs(m.userData)); applyOffsets(); drawMarks(); $('reset').onclick(); hint.textContent = HINTS[mode]; };
 const pl = $('plist'); $('pcount').textContent = PARTS.length;
 const groups = {}; for (const m of meshes){ const p = m.userData; if (p.id === GROUND) continue; (groups[p.group || 'Parts'] = groups[p.group || 'Parts'] || []).push(m); }
 for (const [gname, list] of Object.entries(groups)){
@@ -492,13 +555,13 @@ for (const [gname, list] of Object.entries(groups)){
   const o0 = el('option', null, 'Set all…'); o0.value = ''; gs.append(o0);
   for (const [k, v] of Object.entries(MODES)){ const o = el('option', null, v); o.value = k; gs.append(o); }
   gs.onchange = () => { if (gs.value) for (const m of list) setDisp(m.userData.id, gs.value); gs.value = ''; };
-  gh.append(el('span'), gl, gs); pl.append(gh);
+  gh.append(el('span'), gl, el('span'), gs); pl.append(gh);
   for (const m of list){ const p = m.userData; const row = el('div', 'prow');
     const sw = el('span', 'sw'); sw.style.background = /^#[0-9a-f]{3,8}$/i.test(p.color) ? p.color : '#888';
     const tx = el('span', 'l', p.label); tx.title = 'Zoom to it'; tx.onclick = () => { zoomTo(p.id); select(p.id); };
     const sl = el('select'); sl.setAttribute('aria-label', 'Show ' + p.label);
     for (const [k, v] of Object.entries(MODES)){ const o = el('option', null, v); o.value = k; sl.append(o); }
-    sl.onchange = () => setDisp(p.id, sl.value); p._sel = sl; row.append(sw, tx, sl); pl.append(row); } }
+    sl.onchange = () => setDisp(p.id, sl.value); p._sel = sl; const mt = el('span', 'mt', typeof p.mat === 'string' ? p.mat : ''); mt.title = mt.textContent; row.append(sw, tx, mt, sl); pl.append(row); } }
 $('p-all').onclick = () => { for (const m of meshes) setDisp(m.userData.id, 'solid'); };
 const FRAME = typeof MAN.frame === 'string' && byId[MAN.frame] ? MAN.frame : (byId.hw_frame ? 'hw_frame' : null);
 $('p-hw').onclick = () => { for (const m of meshes) if (m.userData.hw && ![FRAME, GROUND].includes(m.userData.id)) setDisp(m.userData.id, 'hidden'); };
@@ -554,9 +617,28 @@ function readout(f){ if (!POSES) return ''; if (Array.isArray(POSES.text)) retur
 function poseLabel(f){ if (!POSES) return 'rest'; const sq = POSES.seq.find(q => f >= q.start && f < q.start + q.n); return (sq ? sq.name + ' f' + f : 'frame ' + f) + (readout(f) ? ': ' + readout(f) : ''); }
 const poseLocked = () => (pending && pending.type === 'move') || (mode !== 'view' && (pA || !$('sheet').hidden));
 function setFrame(f, fromPlay){ if (!POSES) return; if (poseLocked()){ $('pfr').value = Math.round(frame); hint.textContent = 'Save or cancel the open mark before changing the pose.'; return; }
-  frame = Math.max(0, Math.min(POSES.nf - 1, f)); const fi = Math.round(frame); $('pfr').value = fi;
+  live = null; showLive(); frame = Math.max(0, Math.min(POSES.nf - 1, f)); const fi = Math.round(frame); $('pfr').value = fi;
   $('pread').textContent = 'Frame ' + fi + ' of ' + (POSES.nf - 1) + (fi === 0 ? ' (rest)' : '') + (readout(fi) ? ': ' + readout(fi) : '');
   applyOffsets(); drawLines(); updateGhosts(); }
+// ---------- one slider per axis of the travel table ----------
+const liveRows = [];
+function showLive(){ liveRows.forEach((r, i) => { const v = live ? live[i] : 0; r.s.value = v; r.n.value = r2(v + atOf(LIVE[i])); }); }
+const PUSH = POSES && Array.isArray(POSES.push) ? POSES.push.filter(q => q && LIVE[q.a] && LIVE[q.b] && Number.isFinite(q.close)) : [];
+// two groups on one rail: the one you drag shoves the other along, and stops only when that one is at its own limit
+function shove(v, i){ const lim = k => { v[k] = Math.max(LIVE[k].lo, Math.min(LIVE[k].hi, v[k])); };
+  for (const q of PUSH) if (q.sg*(v[q.a] - v[q.b]) > q.close){ if (i === q.b){ v[q.a] = v[q.b] + q.sg*q.close; lim(q.a); v[q.b] = v[q.a] - q.sg*q.close; } else { v[q.b] = v[q.a] - q.sg*q.close; lim(q.b); v[q.a] = v[q.b] + q.sg*q.close; } }
+  return v; }
+function setLive(vals){ if (poseLocked()){ showLive(); hint.textContent = 'Save or cancel the open mark before changing the pose.'; return; }
+  if (playing){ playing = false; $('pplay').setAttribute('aria-pressed', 'false'); $('pplay').textContent = 'Play'; }
+  live = LIVE.map((a, i) => Math.max(a.lo, Math.min(a.hi, +vals[i] || 0))); frame = 0; $('pfr').value = 0; if (live.every(v => !v)) live = null;
+  showLive(); $('pread').textContent = live ? liveLabel() : 'At rest'; applyOffsets(); drawLines(); updateGhosts(); }
+if (LIVE.length){ $('axbox').hidden = false;
+  LIVE.forEach((a, i) => { const row = el('div', 'axrow'), u = a.kind === 'r' ? '\u00b0' : 'mm', s = el('input'), n = el('input'), lb = el('label', null, a.label);
+    s.type = 'range'; s.min = a.lo; s.max = a.hi; s.step = 'any'; s.value = 0; s.id = 'ax' + i; lb.htmlFor = s.id; n.type = 'number'; n.step = 'any'; n.min = a.lo + atOf(a); n.max = a.hi + atOf(a); n.value = atOf(a); n.setAttribute('aria-label', a.label + ' in ' + u);
+    const set = v => { const all = live ? live.slice() : LIVE.map(() => 0); all[i] = Math.max(a.lo, Math.min(a.hi, v)); setLive(shove(all, i)); };
+    s.oninput = () => set(+s.value); n.onchange = () => set(+n.value - atOf(a)); s.ondblclick = () => set(0);
+    const lim = el('div', 'lim'); lim.append(el('span', null, r2(a.lo + atOf(a))), el('span', null, r2(a.hi + atOf(a)))); row.append(lb, s, n, el('span', 'u', u), lim); $('axrows').append(row); liveRows.push({s, n}); });
+  $('axrest').onclick = () => setLive(LIVE.map(() => 0)); }
 if (POSES){ $('posebox').hidden = false; $('pfr').max = POSES.nf - 1;
   const all = el('option', null, 'All sequences'); all.value = -1; $('pseq').append(all);
   POSES.seq.forEach((q, i) => { const o = el('option', null, q.name); o.value = i; $('pseq').append(o); });
@@ -602,20 +684,47 @@ async function saveFile(filename, data){ if (!downloads){ dmsg('Downloads are no
   try { await downloads.save({filename, data}); dmsg('Saved ' + filename + '.'); }
   catch (e){ dmsg(e && e.code === 'declined' ? 'Download cancelled.' : e && e.code === 'host_unavailable' ? 'This app cannot save files - open the page in a browser or on a computer.' : 'Could not download (' + (e && e.code || 'error') + ').'); } }
 function readme(list, moves){ return TITLE + ', revision ' + REV + '\nUnits: mm' + (MAN.axes ? ', ' + MAN.axes : '') + '.\n' +
-  'Pose: ' + poseLabel(Math.round(frame)) + '\n' + (moves ? 'Your suggested moves from the markup page ARE applied.\n' : 'As designed: suggested moves are NOT applied.\n') +
+  'Pose: ' + (live ? liveLabel() : poseLabel(Math.round(frame))) + '\n' + (moves ? 'Your suggested moves from the markup page ARE applied.\n' : 'As designed: suggested moves are NOT applied.\n') +
   'Meshes are display copies: positions stored to about 0.03 mm. For machining use the STEP and DXF files from Claude, not these.\n\nParts:\n' + list.map(m => '- ' + safe(m.userData.id) + '.stl  ' + m.userData.label).join('\n') + '\n'; }
 const zipAsync = (z, files, opts) => new Promise((res, rej) => z.zip(files, opts || {level: 1}, (err, out) => err ? rej(err) : res(out)));
 const pause = () => new Promise(r => setTimeout(r, 0));
 let zipping = false;
-async function zipParts(list, name){ if (zipping) return; zipping = true; const moves = $('d-moves').checked;
-  try { const z = await getZip(); const files = {'README.txt': z.strToU8(readme(list, moves))}; let k = 0;
+// one 3MF holding every part as its own named object, in place: slicers ask whether to keep them as one object
+function threemf(list, moves, z){ const enc = [], x = t => String(t).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'})[c]);
+  enc.push('<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><metadata name="Title">' + x(TITLE + ' ' + REV) + '</metadata><resources>');
+  list.forEach((m, i) => { const pos = m.geometry.attributes.position.array, idx = m.geometry.index.array, M = partMatrix(m.userData.id, false, moves), v = new THREE.Vector3(), seen = new Map(), to = new Uint32Array(pos.length/3), vs = [], ts = [];
+    for (let k = 0; k < to.length; k++){ const key = pos[3*k] + ',' + pos[3*k+1] + ',' + pos[3*k+2]; let n = seen.get(key);   // corners split for shading are joined again
+      if (n === undefined){ n = seen.size; seen.set(key, n); v.fromArray(pos, 3*k).applyMatrix4(M); vs.push('<vertex x="' + v.x.toFixed(4) + '" y="' + v.y.toFixed(4) + '" z="' + v.z.toFixed(4) + '"/>'); } to[k] = n; }
+    for (let k = 0; k < idx.length; k += 3){ const p = to[idx[k]], q = to[idx[k+1]], r = to[idx[k+2]]; if (p !== q && q !== r && p !== r) ts.push('<triangle v1="' + p + '" v2="' + q + '" v3="' + r + '"/>'); }
+    enc.push('<object id="' + (i+1) + '" type="model" name="' + x(m.userData.label) + '"><mesh><vertices>' + vs.join('') + '</vertices><triangles>' + ts.join('') + '</triangles></mesh></object>'); });
+  enc.push('</resources><build>' + list.map((m, i) => '<item objectid="' + (i+1) + '"/>').join('') + '</build></model>');
+  return {'[Content_Types].xml': z.strToU8('<?xml version="1.0" encoding="UTF-8"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>'),
+    '_rels/.rels': z.strToU8('<?xml version="1.0" encoding="UTF-8"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>'),
+    '3D/3dmodel.model': z.strToU8(enc.join(''))}; }
+async function getParts(list, name, fmt){ if (zipping) return; if (!list.length){ dmsg('No parts to download there.'); return; } zipping = true;
+  const moves = $('d-moves').checked, tail = (moves ? '_with-my-moves' : '') + '_' + safe(REV);
+  try {
+    if (fmt === 'stl' && list.length === 1){ await saveFile(name + tail + '.stl', new Blob([stlOf(list[0], moves)])); zipping = false; return; }
+    const z = await getZip();
+    if (fmt === '3mf'){ const nt = list.reduce((n, m) => n + m.geometry.index.count/3, 0);
+      if (nt > 1500000) throw new Error('that is ' + (nt/1e6).toFixed(1) + ' million triangles, too many for one 3MF here - take the STL zip or fewer parts');
+      dmsg('Writing ' + list.length + ' part' + (list.length > 1 ? 's' : '') + ' to one 3MF\u2026'); await pause();
+      await saveFile(name + tail + '.3mf', new Blob([await zipAsync(z, threemf(list, moves, z), {level: 6})])); zipping = false; return; }
+    const files = {'README.txt': z.strToU8(readme(list, moves))}; let k = 0;
     for (const m of list){ files[safe(m.userData.id) + '.stl'] = stlOf(m, moves); if (++k % 4 === 0){ dmsg('Preparing parts: ' + k + ' of ' + list.length); await pause(); } }
-    dmsg('Zipping ' + list.length + ' part' + (list.length > 1 ? 's' : '') + '…'); const zipped = await zipAsync(z, files, {level: 1});
-    await saveFile(name + (moves ? '_with-my-moves' : '') + '_' + safe(REV) + '.zip', new Blob([zipped])); }
-  catch (e){ dmsg('Could not build the zip: ' + (e && e.message || e)); }
+    dmsg('Zipping ' + list.length + ' parts\u2026'); await saveFile(name + tail + '.zip', new Blob([await zipAsync(z, files, {level: 1})])); }
+  catch (e){ dmsg('Could not build the download: ' + (e && e.message || e)); }
   zipping = false; }
-$('d-sel').onclick = () => { if (!sel){ dmsg('Tap a part in Orbit mode first, then download it.'); return; } zipParts([byId[sel]], SLUG + '_' + safe(sel)); };
-$('d-all').onclick = () => zipParts(meshes.filter(m => m.visible && DISP[m.userData.id] !== 'hidden' && m.userData.id !== GROUND), SLUG + '_visible-parts');
+const allParts = meshes.filter(m => m.userData.id !== GROUND), matsOf = {};
+for (const m of meshes) setDisp(m.userData.id, DISP[m.userData.id]);
+for (const m of allParts) if (typeof m.userData.mat === 'string' && m.userData.mat && !m.userData.hw) (matsOf[m.userData.mat] = matsOf[m.userData.mat] || []).push(m);
+const WHAT = [['sel', 'The part I tapped', () => sel && byId[sel] ? [byId[sel]] : []], ['vis', 'Everything I can see', () => allParts.filter(m => m.visible && DISP[m.userData.id] !== 'hidden')],
+  ['made', 'All made parts (no bought ones)', () => allParts.filter(m => !m.userData.hw && !m.userData._vhide)], ...Object.keys(matsOf).sort((a, b) => matsOf[b].length - matsOf[a].length).map(k => ['mat-' + safe(k), 'Made of ' + k, () => matsOf[k].filter(m => !m.userData._vhide)])];
+for (const [k, t, f] of WHAT){ const n = k === 'sel' || k === 'vis' ? '' : ' (' + f().length + ')'; const o = el('option', null, t + n); o.value = k; $('d-what').append(o); }
+$('d-what').value = allParts.some(m => !m.userData.hw) ? 'made' : 'vis';
+$('d-go').onclick = () => { const w = WHAT.find(q => q[0] === $('d-what').value), list = w[2](); if (w[0] === 'sel' && !list.length){ dmsg('Tap a part in Orbit mode first, then download it.'); return; }
+  getParts(list, SLUG + '_' + (w[0] === 'sel' ? safe(sel) : w[0] === 'vis' ? 'visible-parts' : w[0] === 'made' ? 'made-parts' : w[0].slice(4)), $('d-fmt').value); };
+$('s-dl').onclick = () => { if (sel && byId[sel]) getParts([byId[sel]], SLUG + '_' + safe(sel), $('d-fmt').value).then(() => { hint.textContent = $('d-msg').textContent; }); };
 $('d-pack').onclick = async () => { dmsg('Collecting the model pack…');
   try { const z = await getZip(); const files = {}; const txt = getText;
     files['manifest.json'] = [z.strToU8(await txt('manifest.json')), {level: 6}];
@@ -633,7 +742,7 @@ const extras = Array.isArray(MAN.downloads) ? MAN.downloads : [];
 for (const x of extras){ if (!/^[a-f0-9]{16,64}$/.test(String(x.asset))) continue; const bt = el('button', null, x.label);
   bt.onclick = async () => { dmsg('Fetching ' + x.label + '…'); try { const r = await fetch('/_blob/' + x.asset); if (!r.ok) throw new Error(r.status); await saveFile(safe(x.filename), await r.blob()); } catch (e){ dmsg('Could not fetch it (' + (e && e.message || e) + ').'); } };
   $('d-btns').append(bt); }
-use('downloads').then(d => { downloads = d; if (!d){ dmsg('Downloads are not available in this view.'); for (const b of $('d-btns').querySelectorAll('button')) b.disabled = true; } });
+use('downloads').then(d => { downloads = d; if (!d){ dmsg('Downloads are not available in this view.'); for (const b of [...$('d-btns').querySelectorAll('button'), $('d-go'), $('s-dl')]) b.disabled = true; } });
 
 hint.textContent = HINTS.view + loadNote + (tc ? '' : ' (Drag handles unavailable - typed values still work.)');
 resize(); dist = fitDist(); refresh(); tick();

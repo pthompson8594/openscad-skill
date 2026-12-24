@@ -11,7 +11,7 @@ __CSP__
    PICTURE: the model itself fills the stage, with numbered red pins (yours) and blue pins (Claude's)
    COLOUR and TYPE: steel-grey ground, ink text, one red markup accent, blue for Claude; system font (no font downloads)
    LAYOUT: stage left, marks and view controls right; stacked under 760px */
-:root{color-scheme:light dark;--bg:light-dark(#eef0f2,#121518);--panel:light-dark(#ffffff,#1b1f24);--ink:light-dark(#151a20,#e8ecf0);--muted:light-dark(#5b6672,#9aa6b2);--line:light-dark(#d3d8de,#2e353d);--stage:light-dark(#dfe3e7,#181c21);--red:light-dark(#d62f1f,#ff6a55);--blue:light-dark(#1f5fbf,#79a8ff);--chip:light-dark(#eef1f5,#252b33)}
+:root{color-scheme:light dark;--bg:light-dark(#eef0f2,#121518);--panel:light-dark(#ffffff,#1b1f24);--ink:light-dark(#151a20,#e8ecf0);--muted:light-dark(#5b6672,#9aa6b2);--line:light-dark(#d3d8de,#2e353d);--stage:light-dark(#c9d0d8,#14181d);--stage-hi:light-dark(#f4f6f8,#2c343d);--red:light-dark(#d62f1f,#ff6a55);--blue:light-dark(#1f5fbf,#79a8ff);--chip:light-dark(#eef1f5,#252b33)}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
 html,body{height:100%}
@@ -40,17 +40,21 @@ h1{font-size:20px;margin:0;font-weight:600}
 
 <style>
 main{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 360px}
-#stage{position:relative;background:var(--stage);min-height:300px;overflow:hidden}
+#stage{position:relative;background:radial-gradient(120% 90% at 50% 32%,var(--stage-hi),var(--stage) 78%);min-height:300px;overflow:hidden}
 #stage canvas{display:block;width:100%;height:100%;touch-action:none}
 #tools{position:absolute;top:10px;left:10px;right:10px;display:flex;flex-wrap:nowrap;overflow-x:auto;gap:6px;z-index:3;scrollbar-width:none;padding-bottom:2px}#tools>*{flex:none}
 #selbar{position:absolute;top:62px;left:10px;right:10px;z-index:3;display:flex;flex-wrap:wrap;gap:6px;align-items:center;background:color-mix(in srgb,var(--panel) 92%,transparent);border:1px solid var(--line);border-radius:8px;padding:6px 8px;max-width:760px}
 #selbar b{font-size:14px;margin-right:4px;flex-basis:100%}
 #selbar button{min-height:34px;font-size:13px;padding:0 10px}
 #hint{position:absolute;left:10px;bottom:10px;right:10px;z-index:2;font-size:14px;background:color-mix(in srgb,var(--panel) 88%,transparent);border:1px solid var(--line);border-radius:6px;padding:8px 10px}
-.pin{position:absolute;z-index:1;transform:translate(-50%,-100%);cursor:pointer;background:var(--red);color:#fff;font-size:13px;font-weight:600;min-width:28px;height:28px;line-height:28px;text-align:center;border-radius:14px 14px 14px 3px;padding:0 7px;box-shadow:0 1px 3px #0005;border:0;min-height:0}
+.pin{position:absolute;z-index:1;transform:translate(-3px,-100%);transform-origin:0 100%;cursor:pointer;background:var(--red);color:#fff;font-size:13px;font-weight:700;min-width:30px;height:30px;min-height:0;line-height:26px;text-align:center;border:2px solid #fff;border-radius:15px 15px 15px 3px;padding:0 7px;box-shadow:0 2px 6px #0006,0 0 0 1px #0003;transition:scale .12s}
+.pin.who{width:32px;height:32px;line-height:28px;padding:0;border-radius:16px 16px 16px 3px;font-size:15px}.pin b{font-weight:700}
+.pin i{position:absolute;top:-8px;right:-9px;min-width:18px;height:18px;line-height:18px;padding:0 4px;border-radius:9px;background:#fff;color:#151a20;font:700 11px/18px system-ui,sans-serif;box-shadow:0 1px 3px #0006}
+.pin:hover{scale:1.12;z-index:2}
 .pin::after{content:"";position:absolute;inset:-8px}
-.pin.claude{background:var(--blue)}
-.pin.done{opacity:.4}
+.pin.claude{background:var(--blue)}:root .pin.claude{color:#fff;background:#1f5fbf}:root .pin:not(.claude){background:#d62f1f}
+.pin.new{pointer-events:none;animation:pinin .18s ease-out}@keyframes pinin{from{scale:.4;opacity:0}}
+.pin.done{opacity:.45}
 .mlabel{position:absolute;z-index:1;transform:translate(-50%,-50%);font-size:12px;font-weight:600;background:var(--panel);border:1px solid var(--red);color:var(--red);border-radius:4px;padding:1px 5px;pointer-events:none;white-space:nowrap}
 .mlabel.claude{border-color:var(--blue);color:var(--blue)}
 </style>
@@ -68,7 +72,7 @@ main{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 360px}
   </div>
   <div id="selbar" hidden>
     <b id="sel-name"></b>
-    <button id="s-zoom">Zoom to it</button><button id="s-solid">Solid</button><button id="s-ghost">See-through</button><button id="s-outline">Outline</button><button id="s-hide">Hide</button><button id="s-iso">Isolate</button><button id="s-all">Show all</button><button id="s-close" aria-label="Close">✕</button>
+    <button id="s-zoom">Zoom to it</button><button id="s-solid">Solid</button><button id="s-ghost">See-through</button><button id="s-outline">Outline</button><button id="s-hide">Hide</button><button id="s-iso">Isolate</button><button id="s-dl">Download</button><button id="s-all">Show all</button><button id="s-close" aria-label="Close">✕</button>
   </div>
   <div id="hint">Loading…</div>
 </section>
@@ -112,9 +116,12 @@ details.sect summary{cursor:pointer;font-weight:600;min-height:34px;line-height:
 .vrow{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:6px 0}
 .vrow input[type=range]{flex:1;min-width:120px}
 #plist{display:grid;gap:2px;margin-top:6px;max-height:46vh;overflow:auto}
-.prow{display:grid;grid-template-columns:12px minmax(0,1fr) 118px;gap:8px;align-items:center;font-size:13px;min-height:34px}
+.prow{display:grid;grid-template-columns:12px minmax(0,1fr) auto 104px;gap:8px;align-items:center;font-size:13px;min-height:34px}
 .prow select{min-height:32px;font-size:13px;padding:0 4px}
-.prow span.l{cursor:pointer}.prow.ghead{font-weight:600;margin-top:6px;border-top:1px solid var(--line);padding-top:4px}
+.prow span.l{cursor:pointer}.prow .mt{color:var(--muted);font-size:12px;max-width:84px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.prow.ghead{font-weight:600;margin-top:6px;border-top:1px solid var(--line);padding-top:4px}
+.axrow{display:grid;grid-template-columns:minmax(44px,auto) minmax(0,1fr) 74px 22px;column-gap:8px;align-items:center;font-size:13px;margin:4px 0 8px}
+.axrow label{font-weight:600}.axrow input[type=range]{width:100%}.axrow input[type=number]{width:100%;font-size:14px;border:1px solid var(--line);border-radius:6px;background:var(--bg);padding:4px 6px}
+.axrow .u,.axrow .lim{color:var(--muted)}.axrow .lim{grid-row:2;grid-column:2;display:flex;justify-content:space-between;font-size:12px}
 .sw{width:12px;height:12px;border-radius:3px}
 .btns{display:flex;flex-wrap:wrap;gap:6px}.btns button{min-height:34px;font-size:13px}
 div.sect{border-top:1px solid var(--line);padding:8px 14px}
@@ -148,7 +155,10 @@ div.sect{border-top:1px solid var(--line);padding:8px 14px}
   <p id="empty">No marks yet. Pick a tool, then tap the model.</p>
   <textarea id="copybox" hidden readonly aria-label="Marks as text"></textarea>
   <div class="sect" id="vbox" hidden><div class="vrow"><label for="vsel">Variant</label><select id="vsel"></select></div></div>
-  <details class="sect" open id="posebox" hidden><summary>Pose</summary>
+  <details class="sect" open id="axbox" hidden><summary>Move the axes</summary>
+    <div id="axrows"></div><div class="btns"><button id="axrest">Back to rest</button></div>
+  </details>
+  <details class="sect" open id="posebox" hidden><summary>Poses</summary>
     <div class="vrow"><select id="pseq" aria-label="Sequence"></select><button id="pplay" aria-pressed="false">Play</button></div>
     <div class="vrow"><input id="pfr" type="range" min="0" max="255" value="0" aria-label="Frame"></div>
     <div class="btns" id="pquick"></div>
@@ -161,9 +171,11 @@ div.sect{border-top:1px solid var(--line);padding:8px 14px}
     <div id="cmpbox" hidden style="margin-top:8px"><button id="cmp" aria-pressed="false">Compare</button><p id="cmpmsg" style="font-size:13px;color:var(--muted);margin:6px 0 0"></p></div>
   </details>
   <details class="sect"><summary>Download</summary>
-    <div class="btns" id="d-btns"><button id="d-pack">Model pack (for a new chat)</button><button id="d-sel">Selected part (STL)</button><button id="d-all">All visible parts (STL)</button><button id="d-marks">My marks (JSON)</button></div>
+    <div class="vrow"><label for="d-what">Parts</label><select id="d-what" style="flex:1"></select></div>
+    <div class="vrow"><label for="d-fmt">As</label><select id="d-fmt" style="flex:1"><option value="stl">STL (one file per part)</option><option value="3mf">3MF (one file, parts named)</option></select><button id="d-go">Download</button></div>
     <label class="chk" style="margin-top:8px"><input type="checkbox" id="d-moves"> Apply my suggested moves</label>
-    <p id="d-msg" style="font-size:13px;color:var(--muted);margin:6px 0 0">The model pack is our compact format with the viewer, poses and your marks: attach it to a new chat to carry on. STL downloads use the pose on screen; hidden parts are left out of "All visible parts".</p>
+    <div class="btns" id="d-btns" style="margin-top:10px"><button id="d-pack">Model pack (for a new chat)</button><button id="d-marks">My marks (JSON)</button></div>
+    <p id="d-msg" style="font-size:13px;color:var(--muted);margin:6px 0 0">The model pack is our compact format with the viewer, poses and your marks: attach it to a new chat to carry on. Parts are saved in the pose on screen. For STEP, DXF or print-ready plates, ask Claude.</p>
   </details>
   <details class="sect"><summary>Parts (<span id="pcount">0</span>)</summary>
     <div class="btns"><button id="p-all">All solid</button><button id="p-hw">Hide bought parts</button><button id="p-frame">Frame see-through</button></div>

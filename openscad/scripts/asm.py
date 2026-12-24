@@ -65,7 +65,7 @@ np = need("numpy") or sys.exit("asm.py: needs numpy (pip install numpy)")
 
 STEEL = ["#5f6f80", "#74879a", "#8a9bb0", "#a7b4c2", "#4b5a6b", "#9fb0c2", "#c98a2b", "#d9dee4"]
 HW = ["#3f7d5a", "#b5533c", "#b98a3e", "#3b4047", "#2f5f8f", "#3f7fb5", "#6a6f78", "#7a5c8f"]
-TAGS = ("group", "print", "plate", "mat", "flex", "qty", "pieces", "bought", "known")
+TAGS = ("group", "move", "print", "plate", "mat", "flex", "qty", "pieces", "bought", "known", "show")
 KNOWN = ("nonmanifold", "open", "pieces")   # faults a part may be tagged known= for
 HWLIKE = re.compile(r"^hw[a-z0-9]?[_.-]", re.I)   # with not hw_: hwf_x, hw-x, HW_x look bought but are not
 SHARED = [os.environ.get("OPENSCAD_SKILL_CACHE") or os.path.expanduser("~/.cache/openscad-skill/parts")]
@@ -77,6 +77,7 @@ PFX = [""]
 FAULTS = {"render": 0, "found": 0}
 IGNORE = set()
 META = {}
+TREE = {}   # travel: moving group -> the group it rides on (on=)
 
 
 BRIEF = [False]
@@ -296,6 +297,7 @@ def parse_parts(rows):
         p["known"] = kn & set(KNOWN)
         p["label"], p["note"] = BIDI.sub("", p["label"])[:120], BIDI.sub("", p["note"])[:300]
         p["group"] = p["tags"].get("group", p["id"])
+        p["move"] = p["tags"].get("move", p["group"])   # what it rides on; group= stays free for the viewer and pull-apart
         fx = p["tags"].get("flex", "")
         p["flex_all"] = fx.lower() in ("1", "true", "yes", "all")
         p["flex_with"] = set() if p["flex_all"] or not fx else {x.strip() for x in fx.split(",") if x.strip()}
@@ -839,7 +841,7 @@ def run_checks(parts, rows, poses=None, subset=None):
         worst, at = g, "rest"
         if c["travel"] and poses:
             for grp, (gname, plist) in poses.items():
-                ga = {p["id"] for p in members(parts, gname, True)}
+                ga = {p["id"] for p in movers(parts, gname)}
                 mv_a, mv_b = any(p["id"] in ga for p in A), any(p["id"] in ga for p in B)
                 if not (mv_a or mv_b) or (mv_a and mv_b):
                     continue
@@ -863,9 +865,33 @@ def run_checks(parts, rows, poses=None, subset=None):
 
 
 # ------------------------------------------------------------ travel ---------
+def span(v):
+    """a travel value: 5 = -5..+5; [lo, hi] = an uneven range measured from the modelled position"""
+    if isinstance(v, (list, tuple)):
+        lo, hi = float(min(v)), float(max(v))
+        return (min(lo, 0.0), max(hi, 0.0))
+    return (-abs(v), abs(v))
+
+
+def movers(parts, g):
+    """the parts that move with group g: its own, and every group that rides on it"""
+    got, todo, seen = {}, [g], set()
+    while todo:
+        x = todo.pop()
+        if x in seen:
+            continue
+        seen.add(x)
+        own = [p for p in parts if manifold(p) is not None and p["move"] == x] or [p for p in parts if manifold(p) is not None and p["id"] == x]
+        for p in own:
+            got[p["id"]] = p
+        todo += [c for c, par in TREE.items() if par == x]
+    return [p for p in parts if p["id"] in got]
+
+
 def pose_list(d, r):
-    ax = [k for k in range(3) if d[k]]
-    rx = [k for k in range(3) if r[k]]
+    d, r = [span(v) for v in d], [span(v) for v in r]
+    ax = [k for k in range(3) if d[k] != (0, 0)]
+    rx = [k for k in range(3) if r[k] != (0, 0)]
     poses = []
 
     def name(t, rr):
@@ -874,22 +900,24 @@ def pose_list(d, r):
 
     trans = []
     for k in ax:
-        for s in (1, -1):
+        for s in (1, 0):
             t = [0, 0, 0]
-            t[k] = s * d[k]
-            trans.append(t)
+            t[k] = d[k][s]
+            if t[k]:
+                trans.append(t)
     if len(ax) >= 2:
-        for signs in itertools.product((1, -1), repeat=len(ax)):
+        for signs in itertools.product((1, 0), repeat=len(ax)):
             t = [0, 0, 0]
             for k, s in zip(ax, signs):
-                t[k] = s * d[k]
+                t[k] = d[k][s]
             trans.append(t)
     rots = []
     for k in rx:
-        for s in (1, -1):
+        for s in (1, 0):
             q = [0, 0, 0]
-            q[k] = s * r[k]
-            rots.append(q)
+            q[k] = r[k][s]
+            if q[k]:
+                rots.append(q)
     for t in trans:
         poses.append((t, [0, 0, 0]))
     for q in rots:
@@ -899,7 +927,7 @@ def pose_list(d, r):
     seen, out = set(), []
     for t, q in poses:
         n = name(t, q)
-        if n not in seen:
+        if n and n not in seen:
             seen.add(n)
             out.append((n, t, q))
     return out
@@ -907,24 +935,45 @@ def pose_list(d, r):
 
 def travel_poses(parts, rows, only):
     res, seen = {}, {}
+    if rows:
+        names = {}
+        for r in rows:   # a row may name its parent by group or by the parent row's name=
+            if isinstance(r, list) and r:
+                for x in r[1:]:
+                    if isinstance(x, str) and x.startswith("name="):
+                        names[x[5:]] = r[0]
+        TREE.clear()
+        for r in rows:
+            on = [x[3:] for x in r[1:] if isinstance(x, str) and x.startswith("on=")] if isinstance(r, list) and r else []
+            if on:
+                TREE[r[0]] = on[0] if any(isinstance(q, list) and q and q[0] == on[0] for q in rows) else names.get(on[0], on[0])
+        for g in list(TREE):
+            x, n = g, 0
+            while x in TREE and n < 50:
+                x, n = TREE[x], n + 1
+            if n >= 50:
+                sys.exit("asm.py: the travel table's on= rows go round in a circle (%s)" % g)
     for r in rows or []:
         if not isinstance(r, list) or not r:
             continue
         g = r[0]
+        at = next((float(x[3:]) for x in r[1:] if isinstance(x, str) and re.fullmatch(r"at=-?[\d.]+", x)), 0.0)   # what the machine calls the modelled position
+        push = [x[5:].split(":") for x in r[1:] if isinstance(x, str) and x.startswith("push=")]   # push=head2[:189] shoves that group along instead of hitting it
+        skip = {x[0].strip() for x in push} | {y.strip() for x in r[1:] if isinstance(x, str) and x.startswith("ignore=") for y in x[7:].split(",") if y.strip()}
         names = [x[5:] for x in r[1:] if isinstance(x, str) and x.startswith("name=")]
         seen[g] = seen.get(g, 0) + 1
         label = names[0] if names else (g if seen[g] == 1 else "%s#%d" % (g, seen[g]))
-        r = [x for x in r if not (isinstance(x, str) and x.startswith("name="))]
+        r = [x for x in r if not (isinstance(x, str) and re.match(r"(name|on|ignore|push|at)=", x))]
         if only and g not in only and label not in only:
             continue
-        if any(x is None for x in r[1:2]) or (len(r) > 1 and isinstance(r[1], list) and None in r[1]):
-            say("travel %s: a value is undef - define it above the travel table" % g)
+        if any(x is None for x in r[1:2]) or (len(r) > 1 and isinstance(r[1], list) and (None in r[1] or any(isinstance(v, list) and (None in v or len(v) != 2) for v in r[1]))):
+            say("travel %s: a value is undef, or a range is not [lo, hi] - define it above the travel table" % g)
             continue
         d = r[1] if len(r) > 1 else 0
         d = [d] * 3 if isinstance(d, (int, float)) else list(d) + [0] * (3 - len(d))
         q = r[2] if len(r) > 2 and r[2] is not None else [0, 0, 0]
         q = [q] * 3 if isinstance(q, (int, float)) else list(q) + [0] * (3 - len(q))
-        ms = members(parts, g, True)
+        ms = movers(parts, g)
         if not ms:
             say("travel %s: no parts with that id or group" % g)
             continue
@@ -934,7 +983,7 @@ def travel_poses(parts, rows, only):
             bb = union([p["man"] for p in ms]).bounding_box()
             piv = [(bb[k] + bb[k + 3]) / 2 for k in range(3)]
         plist = []
-        META[label] = {"d": d, "q": q, "piv": piv}
+        META[label] = {"d": d, "q": q, "piv": piv, "g": g, "skip": skip, "push": push, "at": at}
         for n, t, rr in pose_list(d, q):
             def tf(m, t=t, rr=rr, piv=piv):
                 return m.translate([-piv[0], -piv[1], -piv[2]]).rotate(rr).translate([piv[0] + t[0], piv[1] + t[1], piv[2] + t[2]])
@@ -945,9 +994,12 @@ def travel_poses(parts, rows, only):
 
 def travel(parts, poses, clear):
     for label, (g, plist) in poses.items():
-        mv = members(parts, g, True)
+        mv = movers(parts, g)
+        mv = [p for p in mv if not p["flex_all"]]   # hoses and belts ride along in the viewer, but bend: not tested
         ids = {p["id"] for p in mv}
-        others = [p for p in parts if p["id"] not in ids and manifold(p) is not None and not p["flex_all"] and p["id"] not in IGNORE]
+        skip = (META.get(label) or {}).get("skip") or set()   # ignore=: groups the controller keeps apart (two heads on one rail)
+        away = {p["id"] for s in skip for p in movers(parts, s)}
+        others = [p for p in parts if p["id"] not in ids and p["id"] not in away and manifold(p) is not None and not p["flex_all"] and p["id"] not in IGNORE]
         mv = [p for p in mv if not p["flex_all"] and p["id"] not in IGNORE]
         skipped = sorted({p["id"] for p in parts if p["flex_all"] or p["id"] in IGNORE})
         hit, bad_poses, best = {}, set(), (1e9, "", "")
@@ -983,7 +1035,216 @@ def travel(parts, poses, clear):
         elif not hit:
             say("   nothing within %.1f mm at any pose" % max(clear, 1.0))
         if label in META:
+            sweep(label, parts, mv, others, META[label], {k for k in hit})
             stops(label, mv, others, META[label])
+
+
+def pushes(parts):
+    """push= rows as {a, b, k, sg, close}: group a, moving sg along axis k, meets b after closing up by `close` mm"""
+    out = []
+    for m in META.values():
+        for x in m.get("push", []):
+            b = x[0].strip()
+            k = next((k for k in range(3) if span(m["d"][k]) != (0, 0)), None)
+            A, B = [p for p in movers(parts, m["g"]) if not p["flex_all"]], [p for p in movers(parts, b) if not p["flex_all"]]
+            if k is None or not A or not B or any(o["b"] == m["g"] and o["a"] == b for o in out):
+                continue
+            ca, cb = [union([p["man"] for p in q]).bounding_box() for q in (A, B)]
+            sg = 1 if ca[k] + ca[k + 3] < cb[k] + cb[k + 3] else -1
+            if len(x) > 1:
+                close = float(x[1])
+            else:   # not given: slide the solids together until they touch
+                close, L = None, max(ca[k + 3], cb[k + 3]) - min(ca[k], cb[k])
+                for p in A:
+                    for o in B:
+                        if not in_path(p["man"], o["man"], k, sg * L) or (shadow(p["man"], k) ^ shadow(o["man"], k)).area() < 0.01:
+                            continue
+                        x0 = 0.0
+                        while x0 < (L if close is None else close):
+                            t = [0, 0, 0]
+                            t[k] = sg * x0
+                            gg = p["man"].translate(t).min_gap(o["man"], L)
+                            if gg < 0.02:
+                                close = x0
+                                break
+                            x0 += max(gg * 0.98, 0.05)
+                if close is None:
+                    continue
+            say("   push: %s shoves %s along after closing up by %.1f mm" % (m["g"], b, close))
+            out.append({"a": m["g"], "b": b, "k": k, "sg": sg, "close": close})
+    return out
+
+
+def links_of(scad):
+    """<model>_links.json (or <project>_links.json) beside the model: chains and hoses that follow the axes. See SKILL.md"""
+    base = os.path.splitext(os.path.abspath(scad))[0]
+    for fn in (base + "_links.json", re.sub(r"_v\d+\w*$", "", base) + "_links.json"):
+        if os.path.isfile(fn) and not os.path.islink(fn):
+            return json.load(open(fn))
+    return None
+
+
+def tf_at(meta, kind, k, v):
+    """the move of one travel row at value v on one axis"""
+    piv = meta["piv"]
+    if kind == "t":
+        t = [0, 0, 0]
+        t[k] = v
+        return lambda m: m.translate(t)
+    r = [0, 0, 0]
+    r[k] = v
+    return lambda m: m.translate([-piv[0], -piv[1], -piv[2]]).rotate(r).translate(piv)
+
+
+def contexts(g):
+    """where the things that carry g can be: at rest, and each of them at each end of each of its axes.
+    [(text, [(carrier group, move), ...])]"""
+    chain, x = [], g
+    while x in TREE:
+        x = TREE[x]
+        chain.append(x)
+    out = [("", [])]
+    for c in chain:
+        for lb, m in META.items():
+            if m["g"] != c:
+                continue
+            for kind, lims in (("t", m["d"]), ("r", m["q"])):
+                for k in range(3):
+                    for v in span(lims[k]):
+                        if v:
+                            out.append((" with %s at %s%s%+g" % (lb, "r" if kind == "r" else "", "xyz"[k], v), [(c, tf_at(m, kind, k, v))]))
+    return out
+
+
+SWEEP_STEP = 0.4
+
+
+def in_path(A, B, k, v):
+    """can A, slid by v along axis k, reach B at all (bounding boxes)"""
+    a, b = A.bounding_box(), B.bounding_box()
+    return not any(b[q] > a[q + 3] + (v if q == k and v > 0 else 0) + 0.01 or a[q] + (v if q == k and v < 0 else 0) > b[q + 3] + 0.01 for q in range(3))
+
+
+def box_gap(A, B, k):
+    a, b = A.bounding_box(), B.bounding_box()
+    return max(0.0, a[k] - b[k + 3], b[k] - a[k + 3])
+
+
+def box_dist(A, B):
+    a, b = A.bounding_box(), B.bounding_box()
+    return math.sqrt(sum(max(0.0, a[q] - b[q + 3], b[q] - a[q + 3]) ** 2 for q in range(3)))
+
+
+def shadow(m, k):
+    """outline of a solid seen along axis k: two solids sliding along k can only ever meet if their outlines overlap"""
+    return m.rotate([[0, -90, 0], [90, 0, 0], [0, 0, 0]][k]).project()
+
+
+def sweep(label, parts, mv, others, meta, ends):
+    """everything the group meets on the WAY to each end, not only at the ends: a screw tip half way along blocks the move
+    but overlaps nothing at either end. Also with whatever carries the group at its own ends."""
+    found, tested, rest_hit = {}, 0, set()
+    shade = {}
+    for ctx, moves in contexts(meta["g"]):
+        fixed = []
+        for o in others:   # what rides on the same carrier keeps its place relative to the group
+            rel = [tf for c, tf in moves if o["id"] not in {p["id"] for p in movers(parts, c)}]
+            if ctx and not rel:
+                continue
+            fixed.append((o, rel))
+        for kind, lims in (("t", meta["d"]), ("r", meta["q"])):
+            for k in range(3):
+                for lim in span(lims[k]):
+                    if not lim:
+                        continue
+                    sg, L = (1 if lim > 0 else -1), abs(lim)
+                    for p in mv:
+                        P0 = p["man"]
+                        for o, rel in fixed:
+                            if flex_pair(p, o) or (p["id"], o["id"]) in rest_hit:
+                                continue
+                            M0 = P0
+                            for tf in rel:
+                                M0 = tf(M0)
+                            B = o["man"]
+                            if kind == "t":
+                                if not in_path(M0, B, k, lim):
+                                    continue
+                                reach = 1.0
+                                if (p["id"], k, ctx) not in shade:
+                                    shade[(p["id"], k, ctx)] = shadow(M0, k)
+                                if (o["id"], k) not in shade:
+                                    shade[(o["id"], k)] = shadow(B, k)
+                                if (shade[(p["id"], k, ctx)] ^ shade[(o["id"], k)]).area() < 0.01:
+                                    continue
+                            else:
+                                bb, piv = P0.bounding_box(), meta["piv"]
+                                rmax = max(math.dist(piv, (bb[i], bb[j], bb[n])) for i in (0, 3) for j in (1, 4) for n in (2, 5)) or 1.0
+                                reach = math.radians(1.0) * rmax   # mm per degree at the farthest corner
+                            tested += 1
+                            least = max(min(SWEEP_STEP, L * reach / 25), L * reach / 1500) / reach
+                            s, start, last, worst, runs = 0.0, None, 0.0, (0.0, None, 0.0), []
+                            while True:
+                                A = tf_at(meta, kind, k, sg * s)(P0)
+                                for tf in rel:
+                                    A = tf(A)
+                                vol, g = 0.0, 0.0
+                                if not bbox_far(A, B, 0.0):
+                                    I = A ^ B
+                                    vol = I.volume()
+                                if vol > 0.05:
+                                    if s == 0.0:   # they overlap where they stand: --clash reports that
+                                        rest_hit.add((p["id"], o["id"]))
+                                        break
+                                    if start is None:   # close in on where it first touches
+                                        lo_, hi_ = max(0.0, s - least), s
+                                        for _ in range(4):
+                                            mid = (lo_ + hi_) / 2
+                                            A = tf_at(meta, kind, k, sg * mid)(P0)
+                                            for tf in rel:
+                                                A = tf(A)
+                                            lo_, hi_ = (lo_, mid) if (A ^ B).volume() > 0.05 else (mid, hi_)
+                                        start = hi_
+                                    last = s
+                                    if vol > worst[0]:
+                                        worst = (vol, I.bounding_box(), s)
+                                    s += least
+                                else:
+                                    if start is not None:   # through it: keep going, there may be another
+                                        runs.append((start, last, worst))
+                                        start, worst = None, (0.0, None, 0.0)
+                                    g = box_dist(A, B) if bbox_far(A, B, 5.0) else A.min_gap(B, 5.0)
+                                    s += max(g * 0.98 / reach, least)
+                                if s > L:
+                                    if s - L < least * 0.999 and last < L and L > 0:
+                                        s = L
+                                        A = tf_at(meta, kind, k, sg * s)(P0)
+                                        for tf in rel:
+                                            A = tf(A)
+                                        I = A ^ B
+                                        if I.volume() > 0.05:
+                                            start = s if start is None else start
+                                            last = s
+                                            if I.volume() > worst[0]:
+                                                worst = (I.volume(), I.bounding_box(), s)
+                                    break
+                            if start is not None:
+                                runs.append((start, last, worst))
+                            if runs and (p["id"], o["id"], kind, k, sg) not in found:
+                                found[(p["id"], o["id"], kind, k, sg)] = (runs, L, ctx)
+    new = 0
+    for (a, b, kind, k, sg), (runs, L, ctx) in sorted(found.items(), key=lambda kv: kv[1][0][0][0]):
+        u = " mm" if kind == "t" else "°"
+        st, en, w = runs[0]
+        thru = en < L - 1e-6
+        if (a, b) not in ends:
+            new += 1
+        say("   BLOCKED %s%s%s: %s hits %s from %.1f to %.1f%s of %g%s%s (%.1f mm3 at %s)%s" % (
+            "+" if sg > 0 else "-", "r" if kind == "r" else "", "xyz"[k], a, b, st, en, u, L, u, ctx, w[0], where(w[1]),
+            (" - in the way, clear again past it" if thru else "") + (", then again from " + ", ".join("%.1f to %.1f" % (x[0], x[1]) for x in runs[1:4]) if len(runs) > 1 else "")))
+    FAULTS["found"] += new
+    say("   sweep: %s" % ("%d obstacle%s on the way" % (len(found), "" if len(found) == 1 else "s") if found else "clear all the way in every direction")
+        + " (%d pair%s followed)" % (tested, "" if tested == 1 else "s"))
 
 
 def stops(label, mv, others, meta, tol=0.01):
@@ -993,13 +1254,15 @@ def stops(label, mv, others, meta, tol=0.01):
     d, q, piv = meta["d"], meta["q"], meta["piv"]
     bb = union([p["man"] for p in mv]).bounding_box()
     rmax = max(math.dist(piv, (bb[i], bb[j], bb[k])) for i in (0, 3) for j in (1, 4) for k in (2, 5)) or 1.0
-    out, notes, none = [], [], {}
+    out, notes, none, shade = [], [], {}, {}
     for kind, lims in (("t", d), ("r", q)):
         for k in range(3):
-            if not lims[k]:
+            if span(lims[k]) == (0, 0):
                 continue
             for sg in (1, -1):
-                lim = abs(lims[k])
+                lim = abs(span(lims[k])[1 if sg > 0 else 0])
+                if not lim:
+                    continue
                 smax = lim * 1.5 + (0.5 if kind == "t" else 1.0)
 
                 def place(m, s, k=k, sg=sg, kind=kind):
@@ -1010,40 +1273,36 @@ def stops(label, mv, others, meta, tol=0.01):
                     r = [0, 0, 0]
                     r[k] = sg * s
                     return m.translate([-piv[0], -piv[1], -piv[2]]).rotate(r).translate(piv)
-                s, hitp, steps = 0.0, None, 0
-                while s <= smax and steps < 400:
-                    steps += 1
-                    rem = (smax - s) if kind == "t" else math.radians(smax - s) * rmax
-                    g, pair = rem + 1, None
-                    A = [(p, place(p["man"], s)) for p in mv]
-                    for p, Am in A:
-                        for o in others:
-                            if flex_pair(p, o) or bbox_far(Am, o["man"], min(rem, g) + tol):
-                                continue
-                            gg = Am.min_gap(o["man"], min(rem, g) + tol)
-                            if gg < g:
-                                g, pair = gg, (p["id"], o["id"])
-                    if pair is None or g > rem:
-                        s = smax + 1
-                        break
-                    if g > tol:
-                        adv = g * 0.95 if kind == "t" else math.degrees(g * 0.95 / rmax)
-                        s += max(adv, 0.002)
-                        continue
-                    probe = 0.05 if kind == "t" else math.degrees(0.05 / rmax)
-                    into = None
-                    for p, _ in A:
-                        Bm = place(p["man"], s + probe)
-                        for o in others:
-                            if not flex_pair(p, o) and not bbox_far(Bm, o["man"], 0.01) and (Bm ^ o["man"]).volume() > 1e-4:
-                                into = (p["id"], o["id"])
-                                break
-                        if into:
+                near = [(p, o) for p in mv for o in others if not flex_pair(p, o)]
+                if kind == "t":   # only what lies in the path, and whose outline along the axis overlaps, can ever be met
+                    near = [(p, o) for p, o in near if in_path(p["man"], o["man"], k, sg * smax)]
+                    for p, o in near:
+                        for x in (p, o):
+                            if (x["id"], k) not in shade:
+                                shade[(x["id"], k)] = shadow(x["man"], k)
+                    near = [(p, o) for p, o in near if (shade[(p["id"], k)] ^ shade[(o["id"], k)]).area() > 1e-3]
+                # each pair is followed on its own, and only as far as the nearest contact found so far
+                s, hitp = smax + 1, None
+                near.sort(key=lambda po: box_gap(po[0]["man"], po[1]["man"], k) if kind == "t" else 0)
+                for p, o in near:
+                    B, x, steps = o["man"], 0.0, 0
+                    while x < s and x <= smax and steps < 3000:
+                        steps += 1
+                        A = place(p["man"], x)
+                        rem = min(s, smax) - x
+                        rem = (rem if kind == "t" else math.radians(rem) * rmax) + tol
+                        look = min(rem + tol, 5.0)   # searching far round a detailed part is slow: look near, step on
+                        g = rem + 1 if bbox_far(A, B, rem) else max(box_dist(A, B), look) if bbox_far(A, B, look) else A.min_gap(B, look)
+                        if g > rem:
                             break
-                    if into:
-                        hitp = into
-                        break
-                    s += probe
+                        if g > tol:
+                            x += max(g * 0.95 if kind == "t" else math.degrees(g * 0.95 / rmax), 0.002)
+                            continue
+                        probe = 0.05 if kind == "t" else math.degrees(0.05 / rmax)
+                        if (place(p["man"], x + probe) ^ B).volume() > 1e-4:
+                            s, hitp = x, (p["id"], o["id"])
+                            break
+                        x += probe
                 ax = ("%s%s" % ("+" if sg > 0 else "-", "xyz"[k])) if kind == "t" else ("%sr%s" % ("+" if sg > 0 else "-", "xyz"[k]))
                 unit = " mm" if kind == "t" else "°"
                 if hitp is None:
@@ -1374,7 +1633,7 @@ def write_log(scad, text, rev, against_):
     if os.path.islink(path) or (os.path.exists(path) and (not os.path.isfile(path) or os.stat(path).st_nlink > 1)):
         say("log: %s is a link, not a file - not writing through it" % os.path.basename(path))
         return
-    keep = re.compile(r"(checks: |clash: |travel \S+: |   stops: |   NO STOP |   stop \S+ is |\S+: PIECES |\S+: (EMPTY|NOT WATERTIGHT|NON-MANIFOLD)|CHECK FAIL |"
+    keep = re.compile(r"(checks: |clash: |travel \S+: |   stops: |   NO STOP |   BLOCKED |   sweep: |   stop \S+ is |\S+: PIECES |\S+: (EMPTY|NOT WATERTIGHT|NON-MANIFOLD)|CHECK FAIL |"
                       r"against |   CHANGED |   NEW |   bought part changed|   same as |   same shape, only moved|report: )")
     facts = []
     for l in RUNLOG:
@@ -2101,6 +2360,19 @@ pick("e") translate([60,0,0]) difference(){ cylinder(d=8,h=8,$fn=32); translate(
 """
 
 
+WAY = """part="all";
+parts=[["rail"],["hw_screw"],["gan","Gantry","",[0,0,0],"move=gantry"],["head","Head","",[0,0,0],"move=head"],["head2","Head 2","",[0,0,0],"move=head2"],["post"]];
+travel=[["gantry",[0,0,[-10,60]],"name=Z"],["head",[[-5,40],0,0],"on=Z","name=X1","at=100","push=head2"],["head2",[[-60,5],0,0],"on=gantry","push=head"]];
+module pick(n){ if(part=="all"||part==n) children(); }
+pick("rail") translate([-20,20,-20]) cube([100,5,120]);
+pick("hw_screw") translate([5,8,40]) rotate([-90,0,0]) cylinder(d=3,h=12,$fn=16);
+pick("gan") cube([60,10,5]);
+pick("head") translate([0,-10,0]) cube([8,9.5,5]);
+pick("head2") translate([50,-10,0]) cube([8,9.5,5]);
+pick("post") translate([30,-9,55]) cube([3,8,8]);
+"""
+
+
 def selftest():
     import tempfile, io, contextlib
     d = tempfile.mkdtemp()
@@ -2362,6 +2634,26 @@ pick("l") translate([20,0,4.02]) cube([5,5,1]);
         main([f7, "--brief"])
     o7 = b7.getvalue()
     res.append(("pieces: a part cut in two is flagged; pieces=2 is accepted", "ring: PIECES 2 separate pieces" in o7 and "pins: PIECES" not in o7))
+    f9 = os.path.join(sd2, "way.scad")
+    open(f9, "w").write(WAY)
+    b9 = io.StringIO()
+    with contextlib.redirect_stdout(b9):
+        main([f9, "--travel"])
+    o9 = b9.getvalue()
+    res.append(("sweep: a screw half way along the travel is a fault, though both ends are clear", "travel Z: 2 poses, 0 with overlap" in o9 and re.search(r"BLOCKED \+z: gan hits hw_screw from 3[34]\.\d to 4[12]\.\d mm of 60 mm", o9) is not None and FAULTS["found"] > 0))
+    res.append(("sweep: a head riding on the gantry (on=) hits the post only with the gantry up; uneven range kept", re.search(r"BLOCKED \+x: head hits post from 2\d\.\d to 3\d\.\d mm of 40 mm with Z at z\+60", o9) is not None and "-z" not in "".join(l for l in o9.splitlines() if "BLOCKED" in l)))
+    json.dump([{"name": "hose", "parts": ["post"], "axes": ["Z"], "grid": [[-10, 60]], "plane": "yz", "on": "head", "points": [[[0, 0], [10, 0]], [[0, 0], [0, 10]]]}], open(os.path.join(sd2, "way_links.json"), "w"))
+    with contextlib.redirect_stdout(io.StringIO()) as b9:
+        main([f9, "--review"])
+    rv = os.path.join(sd2, "way_review")
+    mn = json.load(open(os.path.join(rv, "manifest.json")))
+    ps = json.load(open(os.path.join(rv, mn["poses"])))
+    bod = {q["id"]: q["bodies"] for q in mn["parts"]}
+    res.append(("viewer: one slider per axis with the machine's numbers, the head rides on the gantry, push= measured (42 mm), chain links tracked",
+                [(x["label"], x["lo"], x["hi"], x["at"]) for x in ps["live"]] == [("Z", -10, 60, 0), ("X1", -5, 40, 100), ("head2", -60, 5, 0)] and bod["head"] == [1, 0] and bod["gan"] == [0]
+                and len(ps["push"]) == 1 and abs(ps["push"][0]["close"] - 42) < 0.1 and len(ps["lv"]) == ps["nf"] and len(ps["links"]) == 1 and [q.get("link") for q in mn["parts"] if q["id"] == "post"] == [[0, 0]]))
+    os.unlink(os.path.join(sd2, "way_links.json"))
+    res.append(("sweep: push= keeps two heads on one rail from reporting each other", re.search(r"BLOCKED.*head hits head2", o9) is None))
     res.append(("stops: slider stops at 1.00 mm each way in x; nothing stops it in y", "+x 1.00 mm blk~base" in o7 and "-x 1.00 mm blk~base" in o7 and "NO STOP +y -y" in o7))
     res.append(("against: a widened slot means reprint the base; the slider only moved", "CHANGED Base (base)" in o7 and "only moved: Slider (z +0.50)" in o7 and "1 to make again" in o7))
     res.append(("section around=blk frames the slider", "in the window x[-7.50,7.50]" in o7 and os.path.exists(os.path.join(sd2, "s1_section_z_3_around_blk.png"))))
@@ -2374,6 +2666,7 @@ pick("l") translate([20,0,4.02]) cube([5,5,1]);
     os.symlink(os.path.join(d, "victim.txt"), lg)
     with contextlib.redirect_stdout(io.StringIO()) as b8:
         main([v2, "--log", "wider slot"])
+    RUNLOG.clear()   # one process per run in real use
     linked = "is a link" in b8.getvalue() and open(os.path.join(d, "victim.txt")).read() == "ORIGINAL"
     os.unlink(lg)
     with contextlib.redirect_stdout(io.StringIO()):
@@ -2498,6 +2791,7 @@ def main(argv=None):
     ap.add_argument("--all", action="store_true")
     ap.add_argument("--only", default="")
     ap.add_argument("--title", default="")
+    ap.add_argument("--you", default="", help="your name or initial: shown on your pins in the viewer")
     ap.add_argument("--brief", action="store_true", help="only problems and one-line summaries")
     ap.add_argument("--drawings", nargs="?", const="", default=None, help="ISO drawings (PDF + DXF) of made parts; optional list of ids")
     ap.add_argument("--log", default="", help="what changed in this version and why: appended to <project>_log.md with this run's results")
@@ -2615,7 +2909,8 @@ def main(argv=None):
                 say("viewer: meshoptimizer not available, parts stored uncompressed (works the same, larger download)")
             import review
             review.build(sets, base, a.title or os.path.basename(base), rev, travel_by, prev, single=bool(a.html or a.bundle), folder=bool(a.review),
-                         meta=META, pose_list=pose_list, colours=colours)
+                         meta=META, pose_list=pose_list, colours=colours, tree=dict(TREE), you=a.you,
+                         push=pushes(sets[0][1]) if META else None, links=links_of(a.scad) if META else None)
         except SystemExit:
             raise
         except Exception as e:

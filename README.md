@@ -25,8 +25,9 @@ or design a part that bolts to a scanned one.
 - **Real hardware:** screws in lengths you can actually buy, with matching
   nuts, washers, bearings, gears and NEMA motors. Holes follow ISO 273 and fits
   follow ISO 286.
-- **Moving parts:** the travel check moves each mechanism to its limits and
-  reports what stops it and how much clearance is left.
+- **Moving parts:** the travel check follows each axis the whole way, not only to its
+  ends, with one axis riding on another, and reports every screw, nut or bracket
+  in the path, what stops it and how much clearance is left.
 - **Files for making it:** STL and multi-material 3MF for printing, ISO drawings
   (PDF and DXF), flat cut files with bends for laser and plasma, STEP for sheet
   metal, and a parts list to order from.

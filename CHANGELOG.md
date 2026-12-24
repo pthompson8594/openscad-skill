@@ -1,5 +1,27 @@
 # Changelog
 
+## 2.11.0 - unreleased
+
+From checking an IDEX printer whose Z carriage ran into two window screws half
+way up, which the travel check passed because both ends of the move were clear:
+
+- **Travel is followed the whole way.** `--travel` now reports everything a group
+  meets between its ends (`BLOCKED`, with where it starts and ends) and counts it
+  as a fault, also with the axis that carries it at each of its own ends.
+- **Machine axes in the `travel` table:** uneven ranges `[lo, hi]`, `on=` (a head
+  on a beam on a gantry), `push=` (one head shoves the other), `ignore=`, `at=`
+  (the machine's own coordinates) and the part tag `move=`.
+- **Viewer:** a slider for every axis; cable chains and hoses that follow the axes
+  (`_links.json`); poses play them too; marks remember the slider position.
+- **Viewer looks:** smooth round faces with sharp corners, new lighting, a floor
+  grid, clear materials see-through from the start, pins with your initial
+  (`--you P`) that show while you write.
+- **Parts list shows the material** of each part. Downloads by selection: tapped
+  part, visible, all made parts or one material, as STL or 3MF.
+- Fixed: in a viewer opened as a plain file, a saved mark was listed as "could not
+  be shown".
+- `stops:` is several times faster on large assemblies.
+
 ## 2.10.0 - 2026-12-16
 
 From lightening the Z bearing housings and Z motor mounts of a printed IDEX printer:

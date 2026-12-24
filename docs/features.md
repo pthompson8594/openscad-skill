@@ -42,7 +42,10 @@ Everything the skill does, in detail. The [README](../README.md) has the short v
 - **Checks that stay checked:** a `checks` table of clearances (">= 0.3 mm",
   "== 2.3 mm", "clear", "touch"). Every run prints only the ones that fail.
 - **Moving parts:** a `travel` table moves a group of parts to every limit of
-  its travel and tilt and reports any collision and the closest clearance. For
+  its travel and tilt, and follows it the whole way there, so a screw half way
+  along a rail is caught even when both ends are clear. Axes can ride on one
+  another (a head on a beam on a gantry). It reports any collision and the
+  closest clearance. For
   each direction it also finds what actually stops the motion and at what
   distance, and says when nothing does.
 - **Sections:** a true 2D section of the whole assembly at any plane or angle,
@@ -111,7 +114,8 @@ Everything the skill does, in detail. The [README](../README.md) has the short v
   here, weld here) and an optional photo. Measure between points, or find the
   gap to the nearest part, snapping to corners, edges or hole centres, and say
   what it should be. Suggest a move with slicer-style arrows and rotation rings,
-  and attached parts come along. Play the poses from the `travel` table, compare
+  and attached parts come along. Move each axis with its own slider (cable chains
+  and hoses follow), play the poses from the `travel` table, compare
   with the previous version in orange, and download STLs, your marks or a model
   pack for a new chat. The parts table sets each part solid, see-through,
   outline only or hidden. Published as a Claude artifact, marks save to the page
