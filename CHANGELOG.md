@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.11.1 - unreleased
+## 2.11.1 - 2026-12-25
 
 - Fixed: a part the engine drew with an error (a piece missing) was saved and
   reused by every later run. It is now drawn a second time, and never saved
