@@ -453,6 +453,11 @@ def shared_prune():
             pass
 
 
+def had_error(w):
+    """the engine reported an error yet still wrote a file: a piece of the part is missing"""
+    return any(x.lstrip().startswith("ERROR") for x in w or [])
+
+
 def export(scad, parts, outdir, defs, model_warn=()):
     os.makedirs(outdir, exist_ok=True)
     kf = os.path.join(outdir, ".keys.json")
@@ -488,6 +493,9 @@ def export(scad, parts, outdir, defs, model_warn=()):
     for p in parts:
         k = keys.get(p["id"], {})
         p["warn"] = part_warnings(k.get("warn", []), model_warn)
+        if had_error(k.get("warn")):   # saved by a version that kept incomplete parts
+            k = {}
+            keys.pop(p["id"], None)
         if k.get("dep") == dep and os.path.exists(stl(p)):
             b = _shared(k.get("csg"))
             if b and not os.path.isfile(b + ".stl"):   # cached here before the shared cache existed: share it
@@ -507,7 +515,7 @@ def export(scad, parts, outdir, defs, model_warn=()):
                 shared_put(c, stl(p), bool(p.get("bends")), k.get("warn", []))
             continue
         w = shared_get(c, stl(p), bool(p.get("bends")))
-        if w is not None:
+        if w is not None and not had_error(w):
             SHARED_HITS[0] += 1
             p["warn"] = part_warnings(w, model_warn)
             keys[p["id"]] = {"dep": dep, "csg": c, "warn": w}
@@ -521,6 +529,9 @@ def export(scad, parts, outdir, defs, model_warn=()):
         da = defargs([("part", p["id"])] + defs)
         r = run_scad(["-o", tmp, "--export-format", "binstl"] + da + [scad])
         w = warnings_of(r.stderr)
+        if had_error(w) and not r.returncode:   # the engine drew the part but dropped a piece: now and then a one-off, so try once more
+            r = run_scad(["-o", tmp, "--export-format", "binstl"] + da + [scad])
+            w = warnings_of(r.stderr)
         if p.get("bends"):
             ft = tmp[:-8] + ".flat.tmp.stl"
             r2 = run_scad(["-o", ft, "--export-format", "binstl"] + da + ["-D", "flat=true", scad])
@@ -545,7 +556,10 @@ def export(scad, parts, outdir, defs, model_warn=()):
             keys.pop(p["id"], None)
         else:
             keys[p["id"]] = {"dep": dep, "csg": p.get("_csg"), "warn": w}
-            shared_put(p.get("_csg"), stl(p), bool(p.get("bends")), w)
+            if had_error(w):
+                keys.pop(p["id"], None)   # incomplete: never reuse it
+            else:
+                shared_put(p.get("_csg"), stl(p), bool(p.get("bends")), w)
     json.dump(keys, open(kf, "w"))
     if render:
         shared_prune()

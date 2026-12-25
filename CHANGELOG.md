@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.11.1 - unreleased
+
+- Fixed: a part the engine drew with an error (a piece missing) was saved and
+  reused by every later run. It is now drawn a second time, and never saved
+  while the error is there.
+
 ## 2.11.0 - 2026-12-24
 
 From checking an IDEX printer whose Z carriage ran into two window screws half
